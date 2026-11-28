@@ -79,15 +79,15 @@ class AIAvailabilityManager(
             return AiAvailabilitySnapshot(
                 status = AiAvailabilityStatus.UNCONFIGURED,
                 isAvailable = false,
-                reasonMessage = "سرویس ابری هوش مصنوعی (${aiProvider.providerName}) در این نسخه پیکربندی نشده است."
+                reasonMessage = "کلید API هوش مصنوعی تنظیم نشده است. لطفاً در منوی کشویی > تنظیمات، کلید Gemini API خود را وارد کنید."
             )
         }
-        if (consecutiveFailures >= 2) {
+        if (consecutiveFailures >= 3) {
             return AiAvailabilitySnapshot(
                 status = AiAvailabilityStatus.TEMPORARILY_UNAVAILABLE,
                 isAvailable = false,
                 reasonMessage = lastFailureReason
-                    ?: "سرویس هوش مصنوعی موقتاً در دسترس نیست. لطفاً اتصال را بررسی کرده و دوباره تلاش کنید."
+                    ?: "سرویس هوش مصنوعی موقتاً با خطا روبرو شد. لطفاً اتصال را بررسی کرده و دکمه تلاش مجدد را بزنید."
             )
         }
         return AiAvailabilitySnapshot(

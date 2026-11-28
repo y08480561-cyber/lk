@@ -2,6 +2,7 @@ package com.example.domain.assistant
 
 import android.content.Context
 import android.util.Log
+import com.example.BuildConfig
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.ai
@@ -18,6 +19,11 @@ sealed interface AiInferenceResult {
     data object NotConfigured : AiInferenceResult
     data object Timeout : AiInferenceResult
     data object EmptyResponse : AiInferenceResult
+    data class HttpError(
+        val statusCode: Int,
+        val rawBody: String?,
+        val errorMessage: String? = null
+    ) : AiInferenceResult
     data class Failure(val throwable: Throwable, val message: String? = throwable.localizedMessage) : AiInferenceResult
 }
 
@@ -58,6 +64,126 @@ class UnconfiguredAiProvider(
     override suspend fun generateReply(prompt: String): String? = null
     override suspend fun generateReplyDetailed(prompt: String): AiInferenceResult =
         AiInferenceResult.NotConfigured
+}
+
+class DirectGeminiAiProvider(
+    private val apiKeyProvider: () -> String?,
+    private val client: GeminiDirectApiClient = GeminiDirectApiClient()
+) : AiProvider {
+    override val providerName: String = "Google Gemini Direct REST API"
+
+    override val isConfigured: Boolean
+        get() {
+            val key = apiKeyProvider()?.trim().orEmpty()
+            return key.isNotBlank() && key != "your_api_key_here"
+        }
+
+    override suspend fun detectStructuredIntent(prompt: String): String? {
+        val key = apiKeyProvider()?.trim().orEmpty()
+        if (!isConfigured) return null
+        return when (val res = client.generateContent(key, prompt, isStructuredJson = true, useLiteModel = true)) {
+            is AiInferenceResult.Success -> res.text
+            else -> null
+        }
+    }
+
+    override suspend fun generateReply(prompt: String): String? {
+        val key = apiKeyProvider()?.trim().orEmpty()
+        if (!isConfigured) return null
+        return when (val res = client.generateContent(key, prompt, isStructuredJson = false)) {
+            is AiInferenceResult.Success -> res.text
+            else -> null
+        }
+    }
+
+    override suspend fun generateReplyDetailed(prompt: String): AiInferenceResult {
+        val key = apiKeyProvider()?.trim().orEmpty()
+        if (!isConfigured) return AiInferenceResult.NotConfigured
+        return client.generateContent(key, prompt, isStructuredJson = false)
+    }
+
+    suspend fun testConnection(): ConnectionTestResult {
+        val key = apiKeyProvider()?.trim().orEmpty()
+        return client.testConnection(key)
+    }
+}
+
+class HybridGeminiAiProvider(
+    private val context: Context? = null,
+    private val customKeyProvider: () -> String? = { null }
+) : AiProvider {
+    private val directClient = GeminiDirectApiClient()
+    private val firebaseProvider by lazy { FirebaseAiProvider(context) }
+
+    fun resolveEffectiveKey(): String? {
+        val customKey = customKeyProvider()?.trim().orEmpty()
+        if (customKey.isNotBlank() && customKey != "your_api_key_here") {
+            return customKey
+        }
+        val buildKey = BuildConfig.GEMINI_API_KEY.trim()
+        if (buildKey.isNotBlank() && buildKey != "your_api_key_here") {
+            return buildKey
+        }
+        return null
+    }
+
+    override val providerName: String
+        get() = if (resolveEffectiveKey() != null) {
+            "Google Gemini API (Direct)"
+        } else if (firebaseProvider.isConfigured) {
+            "Firebase AI Logic (Gemini)"
+        } else {
+            "Google Gemini (Unconfigured)"
+        }
+
+    override val isConfigured: Boolean
+        get() = resolveEffectiveKey() != null || firebaseProvider.isConfigured
+
+    override suspend fun detectStructuredIntent(prompt: String): String? {
+        val key = resolveEffectiveKey()
+        if (key != null) {
+            return when (val res = directClient.generateContent(key, prompt, isStructuredJson = true, useLiteModel = true)) {
+                is AiInferenceResult.Success -> res.text
+                else -> null
+            }
+        }
+        if (firebaseProvider.isConfigured) {
+            return firebaseProvider.detectStructuredIntent(prompt)
+        }
+        return null
+    }
+
+    override suspend fun generateReply(prompt: String): String? {
+        return when (val res = generateReplyDetailed(prompt)) {
+            is AiInferenceResult.Success -> res.text
+            else -> null
+        }
+    }
+
+    override suspend fun generateReplyDetailed(prompt: String): AiInferenceResult {
+        val key = resolveEffectiveKey()
+        if (key != null) {
+            return directClient.generateContent(key, prompt, isStructuredJson = false)
+        }
+        if (firebaseProvider.isConfigured) {
+            return firebaseProvider.generateReplyDetailed(prompt)
+        }
+        return AiInferenceResult.NotConfigured
+    }
+
+    suspend fun testConnection(manualKey: String? = null): ConnectionTestResult {
+        val key = manualKey?.trim()?.takeIf { it.isNotBlank() } ?: resolveEffectiveKey()
+        if (key != null) {
+            return directClient.testConnection(key)
+        }
+        return ConnectionTestResult(
+            isSuccess = false,
+            statusCode = 0,
+            latencyMs = 0L,
+            message = "کلید API معتبر یافت نشد. لطفاً در بخش تنظیمات کلید Gemini API را وارد نمایید یا GEMINI_API_KEY را در پنل Secrets تعریف کنید.",
+            modelUsed = "gemini-2.5-flash"
+        )
+    }
 }
 
 class FirebaseAiProvider(

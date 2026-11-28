@@ -18,6 +18,7 @@ import com.example.domain.assistant.ConversationMemory
 import com.example.domain.assistant.DailyReviewEngine
 import com.example.domain.assistant.ErrorHandler
 import com.example.domain.assistant.FirebaseAiProvider
+import com.example.domain.assistant.HybridGeminiAiProvider
 import com.example.domain.assistant.GPTResponseEngine
 import com.example.domain.assistant.GeminiAssistantModel
 import com.example.domain.assistant.GoalManagementEngine
@@ -51,7 +52,15 @@ class PlanYarApplication : Application() {
     val networkMonitor: NetworkAvailabilityMonitor by lazy { NetworkAvailabilityMonitor(this) }
     val offlineAssistantEngine: OfflineAssistantEngine by lazy { OfflineAssistantEngine(repository) }
 
-    val aiProvider: AiProvider by lazy { FirebaseAiProvider(this) }
+    @Volatile
+    var cachedGeminiApiKey: String = ""
+        private set
+
+    val hybridAiProvider: HybridGeminiAiProvider by lazy {
+        HybridGeminiAiProvider(this, customKeyProvider = { cachedGeminiApiKey })
+    }
+
+    val aiProvider: AiProvider get() = hybridAiProvider
 
     @Volatile
     private var cachedPersonality: AssistantPersonality = AssistantPersonality.MOTIVATIONAL
@@ -157,6 +166,7 @@ class PlanYarApplication : Application() {
         CoroutineScope(Dispatchers.IO).launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
                 cachedPersonality = AssistantPersonality.fromKey(prefs.assistantPersonalityKey)
+                cachedGeminiApiKey = prefs.customGeminiApiKey
             }
         }
     }

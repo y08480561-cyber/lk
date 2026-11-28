@@ -18,6 +18,7 @@ import com.example.data.preferences.UserPreferences
 import com.example.domain.assistant.AiAvailabilityStatus
 import com.example.domain.assistant.AssistantSystemStatus
 import com.example.domain.assistant.MemorySearchHit
+import com.example.domain.assistant.ConnectionTestResult
 import com.example.utilities.JalaliCalendar
 
 data class PlannerUiState(
@@ -33,7 +34,9 @@ data class PlannerUiState(
     val routines: List<RoutineEntity> = emptyList(),
     val routineSteps: List<RoutineStepEntity> = emptyList(),
     val reminders: List<ReminderEntity> = emptyList(),
-    val assistantMessages: List<AssistantMessageEntity> = emptyList()
+    val assistantMessages: List<AssistantMessageEntity> = emptyList(),
+    val apiTestResult: ConnectionTestResult? = null,
+    val isTestingApi: Boolean = false
 )
 
 data class AssistantUiState(

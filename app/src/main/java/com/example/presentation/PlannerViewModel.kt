@@ -64,6 +64,8 @@ class PlannerViewModel(
     private val _lastFailedInput = MutableStateFlow<String?>(null)
     private val _lastFailedClientMessageId = MutableStateFlow<String?>(null)
     private val _memorySearchResults = MutableStateFlow<List<MemorySearchHit>>(emptyList())
+    private val _apiTestResult = MutableStateFlow<com.example.domain.assistant.ConnectionTestResult?>(null)
+    private val _isTestingApi = MutableStateFlow(false)
 
     private val _feedback = MutableSharedFlow<ActionFeedback>()
     val feedback: SharedFlow<ActionFeedback> = _feedback.asSharedFlow()
@@ -227,7 +229,9 @@ class PlannerViewModel(
         repository.routineSteps,
         repository.reminders,
         repository.assistantMessages,
-        _isAssistantThinking
+        _isAssistantThinking,
+        _apiTestResult,
+        _isTestingApi
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         PlannerUiState(
@@ -243,7 +247,9 @@ class PlannerViewModel(
             routines = values[7] as List<RoutineEntity>,
             routineSteps = values[8] as List<RoutineStepEntity>,
             reminders = values[9] as List<ReminderEntity>,
-            assistantMessages = values[10] as List<com.example.data.local.entity.AssistantMessageEntity>
+            assistantMessages = values[10] as List<com.example.data.local.entity.AssistantMessageEntity>,
+            apiTestResult = values[12] as com.example.domain.assistant.ConnectionTestResult?,
+            isTestingApi = values[13] as Boolean
         )
     }.stateIn(
         scope = viewModelScope,

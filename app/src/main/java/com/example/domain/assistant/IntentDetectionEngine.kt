@@ -208,7 +208,7 @@ class IntentDetectionEngine(
             s.contains("تقسیم") || s.contains("خرد کن") || s.contains("مراحل هدف") || lower.contains("split goal") ->
                 DetectedIntent("GOAL_ACTION", true, "SPLIT_GOAL", detectedLanguage = lang)
 
-            s.contains("خلاصه") || s.contains("پیشرفت") || s.contains("عملکرد") || s.contains("پیشنهاد") || s.contains("تحلیل") ->
+            s.contains("خلاصه") || s.contains("پیشرفت") || s.contains("عملکرد") || s.contains("پیشنهاد بهبود") || (s.contains("تحلیل") && !s.contains("عادت")) ->
                 DetectedIntent("RECOMMENDATION_QUERY", true, "QUERY_SUMMARY", detectedLanguage = lang)
 
             s.contains("انجام نشده") || s.contains("باقیمانده") || s.contains("عقب") || s.contains("ناتمام") || lower.contains("unfinished") ->
@@ -226,7 +226,9 @@ class IntentDetectionEngine(
             s.startsWith("عادت") || s.contains("ساخت عادت") || s.contains("عادت جدید") || s.contains("ثبت عادت") || lower.contains("create habit") ->
                 DetectedIntent("HABIT_ACTION", true, "CREATE_HABIT", detectedLanguage = lang)
 
-            s.contains("برنامه") || s.contains("زمان‌بندی") || s.contains("بچین") || lower.contains("schedule") || lower.contains("daily plan") ->
+            s.contains("برنامه روزانه") || s.contains("برنامه امروز") || s.contains("برنامه سبک") || s.contains("زمان‌بندی") || s.contains("بچین") ||
+                lower.contains("schedule") || lower.contains("daily plan") ||
+                (s.contains("برنامه") && !s.contains("تمرین") && !s.contains("ورزش") && !s.contains("غذا")) ->
                 DetectedIntent("PLANNING", true, "DAILY_PLAN", detectedLanguage = lang)
 
             else -> DetectedIntent("GENERAL_CHAT", false, null, detectedLanguage = lang)

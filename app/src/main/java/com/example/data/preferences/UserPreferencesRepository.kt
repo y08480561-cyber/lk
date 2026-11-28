@@ -79,7 +79,8 @@ data class UserPreferences(
     val usePersianDigits: Boolean = true,
     val firstLaunchTimestamp: Long = 0L,
     val reviewReminderScheduled: Boolean = false,
-    val reviewDialogShown: Boolean = false
+    val reviewDialogShown: Boolean = false,
+    val customGeminiApiKey: String = ""
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -100,6 +101,7 @@ class UserPreferencesRepository(private val context: Context) {
         val FIRST_LAUNCH_TIMESTAMP = longPreferencesKey("first_launch_timestamp")
         val REVIEW_REMINDER_SCHEDULED = booleanPreferencesKey("review_reminder_scheduled")
         val REVIEW_DIALOG_SHOWN = booleanPreferencesKey("review_dialog_shown")
+        val CUSTOM_GEMINI_API_KEY = stringPreferencesKey("custom_gemini_api_key")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -118,7 +120,8 @@ class UserPreferencesRepository(private val context: Context) {
             usePersianDigits = prefs[Keys.USE_PERSIAN_DIGITS] ?: true,
             firstLaunchTimestamp = prefs[Keys.FIRST_LAUNCH_TIMESTAMP] ?: 0L,
             reviewReminderScheduled = prefs[Keys.REVIEW_REMINDER_SCHEDULED] ?: false,
-            reviewDialogShown = prefs[Keys.REVIEW_DIALOG_SHOWN] ?: false
+            reviewDialogShown = prefs[Keys.REVIEW_DIALOG_SHOWN] ?: false,
+            customGeminiApiKey = prefs[Keys.CUSTOM_GEMINI_API_KEY] ?: ""
         )
     }
 
@@ -186,5 +189,9 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setReviewDialogShown(shown: Boolean) {
         context.dataStore.edit { it[Keys.REVIEW_DIALOG_SHOWN] = shown }
+    }
+
+    suspend fun setCustomGeminiApiKey(key: String) {
+        context.dataStore.edit { it[Keys.CUSTOM_GEMINI_API_KEY] = key.trim() }
     }
 }
