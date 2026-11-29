@@ -68,6 +68,9 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  androidResources {
+    noCompress += listOf("litertlm", "tflite", "bin", "task")
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
@@ -108,7 +111,8 @@ dependencies {
   implementation(libs.androidx.work.runtime.ktx)
   // implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
-  implementation(libs.firebase.ai)
+  // LiteRT-LM On-Device LLM Runtime
+  implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
   // Uncomment to use Firestore:
   // implementation(libs.firebase.firestore)
 

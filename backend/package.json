@@ -1,0 +1,13 @@
+{
+  "name": "tak1-ai-backend-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Secure multi-provider AI Backend Proxy for TAK1 AI Brain",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

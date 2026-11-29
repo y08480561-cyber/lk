@@ -36,7 +36,8 @@ data class PlannerUiState(
     val reminders: List<ReminderEntity> = emptyList(),
     val assistantMessages: List<AssistantMessageEntity> = emptyList(),
     val apiTestResult: ConnectionTestResult? = null,
-    val isTestingApi: Boolean = false
+    val isTestingApi: Boolean = false,
+    val runtimeSessionToken: String = ""
 )
 
 data class AssistantUiState(
@@ -54,6 +55,7 @@ data class AssistantUiState(
     val isServiceAvailable: Boolean = true,
     val availabilityMessage: String? = null,
     val canSendMessage: Boolean = true,
+    val streamingText: String? = null,
     val errorMessage: String? = null,
     val lastFailedInput: String? = null,
     val userMemories: List<UserMemoryEntity> = emptyList(),
@@ -62,6 +64,14 @@ data class AssistantUiState(
     val todayEveningReview: DailyReviewEntity? = null,
     val latestWeeklyReview: WeeklyReviewEntity? = null,
     val memorySearchResults: List<MemorySearchHit> = emptyList()
+)
+
+data class LocalModelTestResult(
+    val isSuccess: Boolean,
+    val prompt: String,
+    val responseText: String,
+    val latencyMs: Long,
+    val backendUsed: String
 )
 
 sealed interface ActionFeedback {

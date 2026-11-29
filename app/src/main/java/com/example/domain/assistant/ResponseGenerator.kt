@@ -2,13 +2,30 @@ package com.example.domain.assistant
 
 import com.example.data.preferences.AssistantPersonality
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 class ResponseGenerator(
-    private val aiProvider: AiProvider = FirebaseAiProvider(),
+    private val aiProvider: AIProvider = UnconfiguredAiProvider(),
     private val promptManager: PromptManager = PromptManager(),
     private val errorHandler: ErrorHandler = ErrorHandler(),
     private val aiEngine: AIEngine? = null
 ) {
+
+    fun canStream(prompt: AssistantPromptInput, isServiceAvailable: Boolean): Boolean {
+        return isServiceAvailable &&
+            prompt.toolResult == null &&
+            aiProvider is LocalLiteRtAiProvider &&
+            aiProvider.isConfigured
+    }
+
+    fun generateStream(prompt: AssistantPromptInput): Flow<String> {
+        val localProvider = aiProvider as? LocalLiteRtAiProvider ?: return emptyFlow()
+        if (!localProvider.isConfigured) return emptyFlow()
+        val displayName = resolveDisplayName(prompt.context.userName)
+        val fullPrompt = promptManager.buildConversationPrompt(prompt, displayName)
+        return localProvider.generateReplyStream(fullPrompt)
+    }
 
     suspend fun generate(
         prompt: AssistantPromptInput,

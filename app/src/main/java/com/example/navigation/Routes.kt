@@ -17,6 +17,7 @@ object Routes {
     const val ROUTINES = "routines"
     const val STATISTICS = "statistics"
     const val ASSISTANT = "assistant"
+    const val OFFLINE_AI_SETUP = "offline_ai_setup"
     const val CATEGORIES = "categories"
     const val THEME_CUSTOMIZATION = "theme_customization"
     const val SETTINGS = "settings"

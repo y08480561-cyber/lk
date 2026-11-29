@@ -15,11 +15,13 @@ sealed interface AiExecutionResult {
  * integrating with AIAvailabilityManager and ErrorHandler.
  */
 class AIEngine(
-    private val aiProvider: AiProvider,
+    private val aiProvider: AIProvider,
     private val availabilityManager: AIAvailabilityManager,
     private val errorHandler: ErrorHandler
 ) {
     val providerName: String get() = aiProvider.providerName
+    val modelName: String get() = aiProvider.modelName
+    val endpointUrl: String get() = aiProvider.endpointUrl
     val isConfigured: Boolean get() = aiProvider.isConfigured
 
     suspend fun detectStructuredIntent(prompt: String): String? {
@@ -29,7 +31,7 @@ class AIEngine(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Intent detection call failed: ${e.message}")
+            Log.w(TAG, "Intent detection call failed: ${SecretRedactor.redact(e.message)}")
             null
         }
     }
@@ -55,7 +57,7 @@ class AIEngine(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "AIEngine failure: ${e.message}", e)
+            Log.e(TAG, "AIEngine failure: ${SecretRedactor.redact(e.message)}")
             val info = errorHandler.mapException(e)
             availabilityManager.reportInferenceFailure(info)
             AiExecutionResult.Failure(info)

@@ -45,6 +45,8 @@ class ChatViewModel(
         conversationManager?.systemStatus ?: MutableStateFlow(AssistantSystemStatus.IDLE)
     val availabilityState: StateFlow<AiAvailabilitySnapshot>? =
         conversationManager?.availabilityState
+    val streamingText: StateFlow<String?> =
+        conversationManager?.streamingText ?: MutableStateFlow(null)
 
     val messages: StateFlow<List<AssistantMessageEntity>> = combine(activeSessionId, pageNumber) { sId, page ->
         sId to ((page + 1) * pageSize)
@@ -56,6 +58,10 @@ class ChatViewModel(
         started = SharingStarted.Eagerly,
         initialValue = emptyList()
     )
+
+    fun cancelGeneration() {
+        conversationManager?.cancelGeneration()
+    }
 
     fun sendMessage(
         userText: String,
@@ -141,7 +147,7 @@ class ChatViewModel(
                     return ChatViewModel(
                         repository = app.repository,
                         conversationEngine = app.conversationEngine,
-                        availabilityProvider = app.networkMonitor,
+                        availabilityProvider = app.localModelAvailabilityProvider,
                         conversationManager = app.conversationManager
                     ) as T
                 }

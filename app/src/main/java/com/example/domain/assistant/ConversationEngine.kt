@@ -20,7 +20,9 @@ class ConversationEngine(
     val recommendationEngine: RecommendationEngine,
     val responseGenerator: ResponseGenerator,
     private val availabilityProvider: ServiceAvailabilityProvider? = null,
-    private val personalityProvider: (() -> AssistantPersonality)? = null
+    private val personalityProvider: (() -> AssistantPersonality)? = null,
+    val toolRouter: ToolRouter? = null,
+    private val localLLMEngine: LocalLLMEngine? = null
 ) {
 
     suspend fun processMessage(
@@ -29,7 +31,8 @@ class ConversationEngine(
         sessionId: Long = 1L,
         personality: AssistantPersonality = personalityProvider?.invoke() ?: AssistantPersonality.MOTIVATIONAL,
         idempotencyKey: String? = null,
-        skipUserMessagePersist: Boolean = false
+        skipUserMessagePersist: Boolean = false,
+        onStreamingChunk: ((String) -> Unit)? = null
     ): AssistantMessageEntity {
         val cleanInput = userMessage.trim()
         if (!skipUserMessagePersist) {
@@ -60,24 +63,26 @@ class ConversationEngine(
 
         val recent = memoryManager.getRecentMessages(sessionId, 4)
         val lastAiText = recent.lastOrNull { !it.isFromUser }?.text
-        val isOnline = availabilityProvider?.refresh() ?: true
+        val isServiceReady = (availabilityProvider?.refresh() ?: true) || (localLLMEngine?.isReady() == true)
 
-        // 1. Intent Detection
-        val intent = intentEngine.detect(
-            userMessage = cleanInput,
-            lastAssistantText = lastAiText,
-            allowRemoteModel = isOnline
-        )
-
-        // 2. Context Retrieval
+        // 1. Context Retrieval (provides activeTopic + isolated recent history for intent & reply)
         val context = contextManager.buildContext(
             userMessage = cleanInput,
             userName = userName,
             sessionId = sessionId
         )
 
+        // 2. Context-Aware Intent Detection
+        val intent = intentEngine.detect(
+            userMessage = cleanInput,
+            lastAssistantText = lastAiText,
+            allowRemoteModel = isServiceReady,
+            recentHistory = context.recentConversation,
+            activeTopic = context.activeTopic
+        )
+
         // 3. Domain Engine Execution (with Idempotency + Verification)
-        val executionResult = executeIntentOnEngines(intent, cleanInput, context, effectiveIdempotencyKey)
+        var executionResult = executeIntentOnEngines(intent, cleanInput, context, effectiveIdempotencyKey)
 
         // 4. Construct Prompt
         val prompt = AssistantPromptInput(
@@ -89,9 +94,57 @@ class ConversationEngine(
             personality = personality
         )
 
-        // 5. Generate & Validate Response
-        val outcome = responseGenerator.generate(prompt, isServiceAvailable = isOnline)
+        // 5. Generate & Validate Response (stream incrementally when backed by LocalLiteRtAiProvider)
+        var outcome: ResponseGenerationOutcome? = null
+        if (onStreamingChunk != null && responseGenerator.canStream(prompt, isServiceReady)) {
+            val acc = StringBuilder()
+            responseGenerator.generateStream(prompt).collect { chunk ->
+                if (chunk.isNotEmpty()) {
+                    acc.append(chunk)
+                    onStreamingChunk(acc.toString())
+                }
+            }
+            val streamedRaw = acc.toString().trim()
+            if (streamedRaw.isNotEmpty()) {
+                val parsedCall = toolRouter?.parseToolCallFromJson(streamedRaw)
+                if (parsedCall != null) {
+                    executionResult = toolRouter.executeAction(parsedCall.action, parsedCall.arguments)
+                    val styled = responseGenerator.applyDeterministicPersonalityTone(
+                        coreSummary = executionResult.summaryText,
+                        personality = personality,
+                        hasPendingConfirmation = executionResult.pendingConfirmationType != null
+                    )
+                    outcome = ResponseGenerationOutcome(text = styled, isRemoteSuccess = false, isError = false)
+                } else {
+                    val validated = responseGenerator.validate(streamedRaw, prompt)
+                    if (validated.isNotBlank()) {
+                        outcome = ResponseGenerationOutcome(text = validated, isRemoteSuccess = true)
+                    }
+                }
+            }
+        }
 
+        if (outcome == null) {
+            val generated = responseGenerator.generate(prompt, isServiceAvailable = isServiceReady)
+            if (executionResult == null && generated.isRemoteSuccess) {
+                val parsedCall = toolRouter?.parseToolCallFromJson(generated.text)
+                if (parsedCall != null) {
+                    executionResult = toolRouter.executeAction(parsedCall.action, parsedCall.arguments)
+                    val styled = responseGenerator.applyDeterministicPersonalityTone(
+                        coreSummary = executionResult.summaryText,
+                        personality = personality,
+                        hasPendingConfirmation = executionResult.pendingConfirmationType != null
+                    )
+                    outcome = ResponseGenerationOutcome(text = styled, isRemoteSuccess = false, isError = false)
+                } else {
+                    outcome = generated
+                }
+            } else {
+                outcome = generated
+            }
+        }
+
+        val finalOutcome = outcome!!
         val pendingType = executionResult?.pendingConfirmationType
         val pendingPayload = executionResult?.pendingConfirmationPayload
         val pendingStatus = if (pendingType != null) "PENDING" else null
@@ -100,9 +153,9 @@ class ConversationEngine(
         return memoryManager.saveAssistantTurn(
             sessionId = sessionId,
             userMessage = if (skipUserMessagePersist) "" else cleanInput,
-            answer = outcome.text,
+            answer = finalOutcome.text,
             actionTag = executionResult?.takeIf { it.executed }?.actionTag,
-            isError = outcome.isError,
+            isError = finalOutcome.isError,
             pendingActionType = pendingType,
             pendingActionPayload = pendingPayload,
             pendingActionStatus = pendingStatus
@@ -145,6 +198,15 @@ class ConversationEngine(
             "DELETE_TASK" -> taskEngine.confirmDeleteTask(pendingMsg.pendingActionPayload)
             "DELETE_GOAL" -> goalEngine.confirmDeleteGoal(pendingMsg.pendingActionPayload)
             "DELETE_HABIT" -> habitEngine.confirmDeleteHabit(pendingMsg.pendingActionPayload)
+            "DELETE_REMINDER" -> {
+                val reminderId = pendingMsg.pendingActionPayload
+                    ?.let { runCatching { JSONObject(it).optLong("reminderId", -1L) }.getOrNull() }
+                    ?.takeIf { it > 0L }
+                toolRouter?.executeAction(
+                    "DELETE_REMINDER",
+                    mapOf("reminder_id" to reminderId, "confirmed" to true)
+                ) ?: ToolExecutionResult(false, null, "سرویس مدیریت یادآورها در دسترس نیست.")
+            }
             "RESCHEDULE_PLAN" -> planningEngine.confirmReschedulePlan(pendingMsg.pendingActionPayload)
             "APPLY_STRUCTURED_PLAN" -> planningEngine.applyStructuredPlan(pendingMsg.pendingActionPayload, confirmKey)
             "ADJUST_GOAL_TIMELINE" -> goalEngine.confirmAdjustGoalTimeline(pendingMsg.pendingActionPayload)
@@ -194,6 +256,19 @@ class ConversationEngine(
         val params = intent.parametersJson?.let { runCatching { JSONObject(it) }.getOrNull() }
 
         return when (intent.tool.uppercase()) {
+            "CREATE_REMINDER" -> toolRouter?.executeAction(
+                "CREATE_REMINDER",
+                extractReminderArguments(params, userMessage, requireExplicitTime = true)
+            )
+            "UPDATE_REMINDER" -> toolRouter?.executeAction(
+                "UPDATE_REMINDER",
+                extractReminderArguments(params, userMessage, requireExplicitTime = false)
+            )
+            "DELETE_REMINDER" -> toolRouter?.executeAction(
+                "DELETE_REMINDER",
+                extractDeleteReminderArguments(params, userMessage)
+            )
+            "LIST_REMINDERS" -> toolRouter?.executeAction("LIST_REMINDERS", emptyMap())
             "CREATE_TASK" -> taskEngine.createTask(params, userMessage, idempotencyKey)
             "EDIT_TASK" -> taskEngine.editTask(params, userMessage)
             "COMPLETE_TASK" -> taskEngine.completeTask(params, userMessage, idempotencyKey)
@@ -276,6 +351,76 @@ class ConversationEngine(
             }
             else -> null
         }
+    }
+
+    private fun extractReminderArguments(
+        params: JSONObject?,
+        raw: String,
+        requireExplicitTime: Boolean
+    ): Map<String, Any?> {
+        val norm = PersianTextUtils.toEnglishDigits(raw)
+        var hour = params?.takeIf { it.has("hour") && !it.isNull("hour") }?.optInt("hour", -1)?.takeIf { it in 0..23 }
+        var minute = params?.takeIf { it.has("minute") && !it.isNull("minute") }?.optInt("minute", 0)?.takeIf { it in 0..59 }
+        val timeParam = params?.optString("time", "")?.trim().orEmpty()
+        if (hour == null && timeParam.isNotBlank()) {
+            val m = Regex("(\\d{1,2})(?::(\\d{1,2}))?").find(PersianTextUtils.toEnglishDigits(timeParam))
+            if (m != null) {
+                hour = m.groupValues[1].toIntOrNull()?.coerceIn(0, 23)
+                minute = m.groupValues.getOrNull(2)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+            }
+        }
+        if (hour == null) {
+            val timeMatch = Regex("(?:ساعت|at)\\s*(\\d{1,2})(?:[:.](\\d{1,2}))?").find(norm)
+                ?: Regex("(\\d{1,2}):(\\d{1,2})").find(norm)
+            if (timeMatch != null) {
+                var parsedH = timeMatch.groupValues[1].toIntOrNull()
+                val parsedM = timeMatch.groupValues.getOrNull(2)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+                if (parsedH != null) {
+                    if ((norm.contains("عصر") || norm.contains("شب") || norm.lowercase().contains("pm")) && parsedH in 1..11) {
+                        parsedH += 12
+                    }
+                    hour = parsedH.coerceIn(0, 23)
+                    minute = parsedM
+                }
+            }
+        }
+        val daysOffset = when {
+            params?.has("days_offset") == true -> params.optInt("days_offset", 0)
+            params?.has("daysFromNow") == true -> params.optInt("daysFromNow", 0)
+            norm.contains("پس‌فردا") || norm.contains("پس فردا") -> 2
+            norm.contains("فردا") || norm.lowercase().contains("tomorrow") -> 1
+            else -> 0
+        }
+        val isDaily = params?.optBoolean("is_daily", false) == true ||
+            norm.contains("هر روز") || norm.contains("روزانه") || norm.lowercase().contains("daily")
+
+        val titleFromParam = params?.optString("title", "")?.trim()?.takeIf { it.isNotBlank() }
+        val cleanedTitle = titleFromParam ?: norm
+            .replace(Regex("(?:ساعت|at)\\s*\\d{1,2}(?:[:.]\\d{1,2})?"), " ")
+            .replace(Regex("\\d{1,2}:\\d{1,2}"), " ")
+            .replace(Regex("(?<![\\p{L}\\p{N}])(فردا|امروز|پس‌فردا|پس فردا|صبح|عصر|شب|هر روز|روزانه)(?![\\p{L}\\p{N}])"), " ")
+            .replace(Regex("(?<![\\p{L}\\p{N}])(یادآور|یادآوری|یادم بنداز|بذار|بگذار|ثبت کن|تنظیم کن|برام|برای من|تغییر بده|ویرایش کن|رو|را|کن|به)(?![\\p{L}\\p{N}])"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .takeIf { it.isNotBlank() }
+
+        return mapOf(
+            "title" to cleanedTitle,
+            "hour" to hour,
+            "minute" to (minute ?: 0),
+            "days_offset" to daysOffset,
+            "is_daily" to isDaily,
+            "require_explicit_time" to requireExplicitTime
+        )
+    }
+
+    private fun extractDeleteReminderArguments(params: JSONObject?, raw: String): Map<String, Any?> {
+        val titleFromParam = params?.optString("title", "")?.trim()?.takeIf { it.isNotBlank() }
+        val query = titleFromParam ?: raw
+            .replace(Regex("(?<![\\p{L}\\p{N}])(یادآور|حذف کن|حذف|پاک کن|لطفاً|لطفا|رو|را|کن|برام|برای من)(?![\\p{L}\\p{N}])"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return mapOf("title" to query, "query" to query)
     }
 
     private fun extractAvailableMinutes(params: JSONObject?, raw: String): Int? {

@@ -267,6 +267,10 @@ class PlannerRepository(private val db: AppDatabase) {
     suspend fun getRemindersForTarget(targetType: String, targetId: Long): List<ReminderEntity> =
         reminderDao.getForTarget(targetType, targetId)
 
+    suspend fun getAllRemindersOnce(): List<ReminderEntity> = reminderDao.getAllOnce()
+
+    suspend fun deleteReminderById(id: Long) = reminderDao.deleteById(id)
+
     // Conversation Sessions & Paginated Messages
     suspend fun createConversationSession(title: String = "گفتگوی جدید"): Long =
         sessionDao.insert(ConversationSessionEntity(title = title))

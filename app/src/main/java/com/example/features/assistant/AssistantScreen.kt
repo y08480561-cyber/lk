@@ -200,6 +200,9 @@ fun AssistantScreen(
     onSubmitMorningReview: (Int, ReviewEnergyLevel, ReviewObstacle?, String) -> Unit = { _, _, _, _ -> },
     onSubmitEveningReview: (ReviewEnergyLevel, ReviewObstacle, String) -> Unit = { _, _, _ -> },
     onGenerateWeeklyReview: () -> Unit = {},
+    streamingText: String? = null,
+    onCancelGeneration: (() -> Unit)? = null,
+    onOpenOfflineAiSetup: (() -> Unit)? = null,
     isSheetMode: Boolean = false,
     isExpanded: Boolean = true,
     onToggleExpand: (() -> Unit)? = null
@@ -238,7 +241,7 @@ fun AssistantScreen(
         }
     }
 
-    LaunchedEffect(messages.lastOrNull()?.id, isThinking) {
+    LaunchedEffect(messages.lastOrNull()?.id, isThinking, streamingText) {
         val totalCount = messages.size + (if (hasMoreMessages) 1 else 0) + (if (isThinking) 1 else 0)
         if (totalCount > 0) {
             listState.animateScrollToItem(totalCount - 1)
@@ -313,11 +316,19 @@ fun AssistantScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = availabilityMessage
-                                ?: "سرویس هوش مصنوعی در حال حاضر در دسترس نیست؛ ارسال پیام غیرفعال است و تاریخچه گفتگو محفوظ می‌ماند.",
+                                ?: "مدل هوش مصنوعی آفلاین در حال حاضر آماده نیست؛ تاریخچه گفتگو محفوظ می‌ماند.",
                             style = MaterialTheme.typography.labelSmall,
                             color = TextPrimary,
                             modifier = Modifier.weight(1f)
                         )
+                        if (onOpenOfflineAiSetup != null) {
+                            TextButton(
+                                onClick = onOpenOfflineAiSetup,
+                                modifier = Modifier.testTag("assistant_open_offline_setup_button")
+                            ) {
+                                Text("راه‌اندازی مدل", color = accent.primary, fontWeight = FontWeight.Bold)
+                            }
+                        }
                         TextButton(
                             onClick = onRefreshAvailability,
                             modifier = Modifier.testTag("assistant_refresh_availability_button")
@@ -460,25 +471,59 @@ fun AssistantScreen(
 
                         if (isThinking) {
                             item(key = "assistant_thinking") {
-                                Row(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    GlowingSparkleOrb(size = 34.dp, showGlow = false)
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    CircularProgressIndicator(
-                                        strokeWidth = 2.dp,
-                                        color = accent.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = "در حال تحلیل و پاسخگویی...",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = TextSecondary
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        GlowingSparkleOrb(size = 34.dp, showGlow = false)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            color = accent.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(
+                                            text = if (streamingText.isNullOrBlank()) {
+                                                "در حال پردازش آفلاین روی دستگاه..."
+                                            } else {
+                                                "در حال نوشتن پاسخ..."
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = TextSecondary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (onCancelGeneration != null) {
+                                            TextButton(
+                                                onClick = onCancelGeneration,
+                                                modifier = Modifier.testTag("assistant_cancel_generation_button")
+                                            ) {
+                                                Text("توقف", color = DangerRed)
+                                            }
+                                        }
+                                    }
+                                    if (!streamingText.isNullOrBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = DarkSurface,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("assistant_streaming_bubble")
+                                        ) {
+                                            Text(
+                                                text = streamingText,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = TextPrimary,
+                                                modifier = Modifier.padding(14.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

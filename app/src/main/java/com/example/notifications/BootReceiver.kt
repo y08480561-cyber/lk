@@ -10,23 +10,30 @@ import kotlinx.coroutines.launch
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED || 
-            intent.action == Intent.ACTION_TIMEZONE_CHANGED || 
-            intent.action == Intent.ACTION_DATE_CHANGED) {
-            
-            val db = AppDatabase.getInstance(context)
-            val scheduler = ReminderScheduler(context)
-            
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED ||
+            intent.action == ACTION_QUICKBOOT_POWERON ||
+            intent.action == Intent.ACTION_TIMEZONE_CHANGED ||
+            intent.action == Intent.ACTION_DATE_CHANGED
+        ) {
+            val pendingResult = goAsync()
+            val appContext = context.applicationContext
+            val db = AppDatabase.getInstance(appContext)
+            val scheduler = ReminderScheduler(appContext)
+
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     val reminders = db.reminderDao().getAllOnce()
                     for (rem in reminders) {
                         if (rem.isEnabled) {
-                            val tag = "${rem.targetType}_${rem.targetId}"
+                            val tag = if (rem.targetType == "CUSTOM") {
+                                "reminder_${rem.id}"
+                            } else {
+                                "${rem.targetType}_${rem.targetId}"
+                            }
                             if (rem.isRepeatingDaily) {
                                 scheduler.scheduleDailyReminder(
                                     uniqueTag = tag,
-                                    notificationId = rem.id.toInt(),
+                                    notificationId = 50000 + rem.id.toInt(),
                                     title = rem.title,
                                     message = rem.message,
                                     hour = rem.hour,
@@ -35,7 +42,7 @@ class BootReceiver : BroadcastReceiver() {
                             } else {
                                 scheduler.scheduleOneTimeReminder(
                                     uniqueTag = tag,
-                                    notificationId = rem.id.toInt(),
+                                    notificationId = 50000 + rem.id.toInt(),
                                     title = rem.title,
                                     message = rem.message,
                                     epochDay = rem.epochDay,
@@ -47,8 +54,14 @@ class BootReceiver : BroadcastReceiver() {
                     }
                 } catch (e: Exception) {
                     e.printStackTrace()
+                } finally {
+                    pendingResult.finish()
                 }
             }
         }
+    }
+
+    companion object {
+        private const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
     }
 }

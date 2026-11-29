@@ -80,7 +80,12 @@ data class UserPreferences(
     val firstLaunchTimestamp: Long = 0L,
     val reviewReminderScheduled: Boolean = false,
     val reviewDialogShown: Boolean = false,
-    val customGeminiApiKey: String = ""
+    val aiProviderId: String = "TAK1_PROXY_GROQ",
+    val aiModelName: String = "llama-3.3-70b-versatile",
+    val fallbackAiProviderId: String = "NONE",
+    val fallbackAiModelName: String = "",
+    val backendProxyUrl: String = "",
+    val openAiCompatBaseUrl: String = ""
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -101,7 +106,12 @@ class UserPreferencesRepository(private val context: Context) {
         val FIRST_LAUNCH_TIMESTAMP = longPreferencesKey("first_launch_timestamp")
         val REVIEW_REMINDER_SCHEDULED = booleanPreferencesKey("review_reminder_scheduled")
         val REVIEW_DIALOG_SHOWN = booleanPreferencesKey("review_dialog_shown")
-        val CUSTOM_GEMINI_API_KEY = stringPreferencesKey("custom_gemini_api_key")
+        val AI_PROVIDER_ID = stringPreferencesKey("ai_provider_id")
+        val AI_MODEL_NAME = stringPreferencesKey("ai_model_name")
+        val FALLBACK_AI_PROVIDER_ID = stringPreferencesKey("fallback_ai_provider_id")
+        val FALLBACK_AI_MODEL_NAME = stringPreferencesKey("fallback_ai_model_name")
+        val BACKEND_PROXY_URL = stringPreferencesKey("backend_proxy_url")
+        val OPENAI_COMPAT_BASE_URL = stringPreferencesKey("openai_compat_base_url")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -121,7 +131,12 @@ class UserPreferencesRepository(private val context: Context) {
             firstLaunchTimestamp = prefs[Keys.FIRST_LAUNCH_TIMESTAMP] ?: 0L,
             reviewReminderScheduled = prefs[Keys.REVIEW_REMINDER_SCHEDULED] ?: false,
             reviewDialogShown = prefs[Keys.REVIEW_DIALOG_SHOWN] ?: false,
-            customGeminiApiKey = prefs[Keys.CUSTOM_GEMINI_API_KEY] ?: ""
+            aiProviderId = prefs[Keys.AI_PROVIDER_ID] ?: "TAK1_PROXY_GROQ",
+            aiModelName = prefs[Keys.AI_MODEL_NAME] ?: "llama-3.3-70b-versatile",
+            fallbackAiProviderId = prefs[Keys.FALLBACK_AI_PROVIDER_ID] ?: "NONE",
+            fallbackAiModelName = prefs[Keys.FALLBACK_AI_MODEL_NAME] ?: "",
+            backendProxyUrl = prefs[Keys.BACKEND_PROXY_URL] ?: "",
+            openAiCompatBaseUrl = prefs[Keys.OPENAI_COMPAT_BASE_URL] ?: ""
         )
     }
 
@@ -191,7 +206,22 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.REVIEW_DIALOG_SHOWN] = shown }
     }
 
-    suspend fun setCustomGeminiApiKey(key: String) {
-        context.dataStore.edit { it[Keys.CUSTOM_GEMINI_API_KEY] = key.trim() }
+    suspend fun setAiConfiguration(
+        providerId: String,
+        modelName: String,
+        fallbackProviderId: String,
+        fallbackModelName: String,
+        backendProxyUrl: String,
+        openAiCompatBaseUrl: String
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.AI_PROVIDER_ID] = providerId.trim().ifBlank { "TAK1_PROXY_GROQ" }
+            prefs[Keys.AI_MODEL_NAME] = modelName.trim()
+            prefs[Keys.FALLBACK_AI_PROVIDER_ID] = fallbackProviderId.trim().ifBlank { "NONE" }
+            prefs[Keys.FALLBACK_AI_MODEL_NAME] = fallbackModelName.trim()
+            prefs[Keys.BACKEND_PROXY_URL] = backendProxyUrl.trim().trimEnd('/')
+            prefs[Keys.OPENAI_COMPAT_BASE_URL] = openAiCompatBaseUrl.trim().trimEnd('/')
+            prefs.remove(stringPreferencesKey("custom_gemini_api_key"))
+        }
     }
 }

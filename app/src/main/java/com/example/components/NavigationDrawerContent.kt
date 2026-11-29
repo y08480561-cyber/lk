@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Loop
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -74,6 +75,7 @@ fun PlanYarDrawerSheet(
     onUpdateProfile: (String, String) -> Unit,
     onOpenRoutines: () -> Unit,
     onOpenAssistant: () -> Unit,
+    onOpenOfflineAiSetup: () -> Unit = {},
     onOpenStats: () -> Unit,
     onOpenCategories: () -> Unit,
     onOpenThemeCustomization: () -> Unit,
@@ -177,6 +179,12 @@ fun PlanYarDrawerSheet(
                 label = "گفتگو با دستیار هوشمند",
                 onClick = onOpenAssistant,
                 testTag = "drawer_assistant"
+            )
+            DrawerMenuRow(
+                icon = Icons.Filled.Memory,
+                label = "راه‌اندازی هوش مصنوعی آفلاین",
+                onClick = onOpenOfflineAiSetup,
+                testTag = "drawer_offline_ai_setup"
             )
             DrawerMenuRow(
                 icon = Icons.Filled.BarChart,

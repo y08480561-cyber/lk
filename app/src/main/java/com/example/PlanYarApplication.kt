@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import com.example.data.local.AppDatabase
 import com.example.data.preferences.AssistantPersonality
+import com.example.data.preferences.UserPreferences
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.ConversationHistoryRepository
 import com.example.data.repository.PlannerRepository
@@ -10,38 +11,51 @@ import com.example.data.repository.RoomConversationHistoryRepository
 import com.example.domain.OfflineAssistantEngine
 import com.example.domain.assistant.AIAvailabilityManager
 import com.example.domain.assistant.AIEngine
-import com.example.domain.assistant.AiProvider
+import com.example.domain.assistant.AIProvider
+import com.example.domain.assistant.AiGatewayClient
+import com.example.domain.assistant.AiProviderFactory
 import com.example.domain.assistant.ContextManager
 import com.example.domain.assistant.ConversationEngine
 import com.example.domain.assistant.ConversationManager
 import com.example.domain.assistant.ConversationMemory
 import com.example.domain.assistant.DailyReviewEngine
 import com.example.domain.assistant.ErrorHandler
-import com.example.domain.assistant.FirebaseAiProvider
-import com.example.domain.assistant.HybridGeminiAiProvider
+import com.example.domain.assistant.FailoverAiProviderRouter
 import com.example.domain.assistant.GPTResponseEngine
-import com.example.domain.assistant.GeminiAssistantModel
 import com.example.domain.assistant.GoalManagementEngine
 import com.example.domain.assistant.HabitEngine
 import com.example.domain.assistant.IntentDetectionEngine
+import com.example.domain.assistant.LocalLLMEngine
+import com.example.domain.assistant.LocalLiteRtAiProvider
 import com.example.domain.assistant.MemoryManager
 import com.example.domain.assistant.MessageManager
+import com.example.domain.assistant.ModelDownloadManager
+import com.example.domain.assistant.ModelStatus
 import com.example.domain.assistant.PlannerAssistantMemory
 import com.example.domain.assistant.PlannerAssistantTools
 import com.example.domain.assistant.PlanningEngine
 import com.example.domain.assistant.PromptManager
+import com.example.domain.assistant.ProviderBackedAssistantModel
 import com.example.domain.assistant.RecommendationEngine
 import com.example.domain.assistant.ResponseGenerator
 import com.example.domain.assistant.TaskManagementEngine
+import com.example.domain.assistant.ToolRouter
 import com.example.domain.assistant.WeeklyReviewEngine
 import com.example.notifications.NotificationHelper
 import com.example.notifications.ReminderScheduler
 import com.example.utilities.NetworkAvailabilityMonitor
+import com.example.utilities.ServiceAvailabilityProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 class PlanYarApplication : Application() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     val database: AppDatabase by lazy { AppDatabase.getInstance(this) }
     val repository: PlannerRepository by lazy { PlannerRepository(database) }
     val conversationHistoryRepository: ConversationHistoryRepository by lazy {
@@ -50,26 +64,67 @@ class PlanYarApplication : Application() {
     val preferencesRepository: UserPreferencesRepository by lazy { UserPreferencesRepository(this) }
     val reminderScheduler: ReminderScheduler by lazy { ReminderScheduler(this) }
     val networkMonitor: NetworkAvailabilityMonitor by lazy { NetworkAvailabilityMonitor(this) }
-    val offlineAssistantEngine: OfflineAssistantEngine by lazy { OfflineAssistantEngine(repository) }
+    val offlineAssistantEngine: OfflineAssistantEngine by lazy { OfflineAssistantEngine(repository, reminderScheduler) }
 
     @Volatile
-    var cachedGeminiApiKey: String = ""
+    var cachedPreferences: UserPreferences = UserPreferences()
         private set
 
-    val hybridAiProvider: HybridGeminiAiProvider by lazy {
-        HybridGeminiAiProvider(this, customKeyProvider = { cachedGeminiApiKey })
+    @Volatile
+    var sessionAuthToken: String = ""
+        private set
+
+    fun updateRuntimeSessionToken(token: String) {
+        sessionAuthToken = token.trim()
+        aiAvailabilityManager.refreshAvailability()
     }
 
-    val aiProvider: AiProvider get() = hybridAiProvider
+    val gatewayClient: AiGatewayClient by lazy { AiGatewayClient() }
+
+    val localLLMEngine: LocalLLMEngine by lazy {
+        LocalLLMEngine(
+            context = this,
+            minValidSizeBytes = ModelDownloadManager.DEFAULT_MIN_VALID_SIZE_BYTES
+        )
+    }
+
+    val modelDownloadManager: ModelDownloadManager by lazy {
+        ModelDownloadManager(
+            context = this,
+            localLLMEngine = localLLMEngine
+        )
+    }
+
+    val toolRouter: ToolRouter by lazy {
+        ToolRouter(repository, reminderScheduler)
+    }
+
+    val localAiProvider: LocalLiteRtAiProvider by lazy {
+        LocalLiteRtAiProvider(localLLMEngine)
+    }
+
+    // Strictly offline on-device LiteRT-LM provider (no cloud inference or cloud fallback)
+    val aiProvider: AIProvider get() = localAiProvider
+
+    val localModelAvailabilityProvider: ServiceAvailabilityProvider by lazy {
+        object : ServiceAvailabilityProvider {
+            private val _ready = MutableStateFlow(localLLMEngine.isReady())
+            override val isAvailable: StateFlow<Boolean> = _ready.asStateFlow()
+            override fun refresh(): Boolean {
+                val ready = localLLMEngine.isReady()
+                _ready.value = ready
+                return ready
+            }
+        }
+    }
 
     @Volatile
     private var cachedPersonality: AssistantPersonality = AssistantPersonality.MOTIVATIONAL
 
-    // 10-Component Plan Melan Conversational Architecture + Domain Planning Engines
     val errorHandler: ErrorHandler by lazy { ErrorHandler() }
     val promptManager: PromptManager by lazy { PromptManager() }
     val aiAvailabilityManager: AIAvailabilityManager by lazy {
-        AIAvailabilityManager(networkMonitor, aiProvider)
+        AIAvailabilityManager(localModelAvailabilityProvider, aiProvider, localLLMEngine)
     }
     val aiEngine: AIEngine by lazy {
         AIEngine(aiProvider, aiAvailabilityManager, errorHandler)
@@ -114,8 +169,10 @@ class PlanYarApplication : Application() {
             weeklyReviewEngine = weeklyReviewEngine,
             recommendationEngine = recommendationEngine,
             responseGenerator = responseGenerator,
-            availabilityProvider = networkMonitor,
-            personalityProvider = { cachedPersonality }
+            availabilityProvider = localModelAvailabilityProvider,
+            personalityProvider = { cachedPersonality },
+            toolRouter = toolRouter,
+            localLLMEngine = localLLMEngine
         )
     }
 
@@ -128,13 +185,15 @@ class PlanYarApplication : Application() {
             conversationEngine = conversationEngine,
             availabilityManager = aiAvailabilityManager,
             errorHandler = errorHandler,
-            personalityProvider = { cachedPersonality }
+            personalityProvider = { cachedPersonality },
+            localLLMEngine = localLLMEngine
         )
     }
 
     val assistantEngine: GPTResponseEngine by lazy {
         GPTResponseEngine(
-            model = GeminiAssistantModel(
+            model = ProviderBackedAssistantModel(
+                aiProvider = aiProvider,
                 offlineFallback = offlineAssistantEngine,
                 recentAssistantMessageProvider = {
                     repository.getRecentAssistantMessagesOnce(4)
@@ -159,15 +218,29 @@ class PlanYarApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         NotificationHelper.createNotificationChannel(this)
-        CoroutineScope(Dispatchers.IO).launch {
+        appScope.launch {
             repository.ensureDefaultCategories()
             conversationHistoryRepository.ensureDefaultConversation()
         }
-        CoroutineScope(Dispatchers.IO).launch {
+        appScope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
+                cachedPreferences = prefs
                 cachedPersonality = AssistantPersonality.fromKey(prefs.assistantPersonalityKey)
-                cachedGeminiApiKey = prefs.customGeminiApiKey
+                aiAvailabilityManager.refreshAvailability()
             }
+        }
+        appScope.launch {
+            localLLMEngine.statusState.collect { status ->
+                localModelAvailabilityProvider.refresh()
+                aiAvailabilityManager.refreshAvailability()
+                if (status == ModelStatus.NOT_INSTALLED) {
+                    modelDownloadManager.refreshStateSnapshot()
+                }
+            }
+        }
+        appScope.launch {
+            modelDownloadManager.refreshStateAndAutoPrepareIfPresent()
+            aiAvailabilityManager.refreshAvailability()
         }
     }
 }

@@ -82,6 +82,7 @@ class PromptManager {
             حافظه اختصاصی همین گفتگو (ایزوله برای گفتگو #${context.sessionId}):
             $factsBlock
             موضوع فعال: ${context.activeTopic.ifBlank { "عمومی / برنامه‌ریزی" }}
+            ${if (context.activeTopic.isNotBlank()) "توجه: اگر پیام فعلی کاربر کوتاه یا ارجاعی (مثل «آن»، «این»، «هزینه»، «امکانات») است، آن را مستقیماً در چارچوب موضوع فعال («${context.activeTopic}») پاسخ بده." else ""}
             خلاصه زمینه مکالمات قبلی این گفتگو:
             $summaryBlock
 

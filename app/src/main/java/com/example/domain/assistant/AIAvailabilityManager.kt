@@ -19,14 +19,15 @@ data class AiAvailabilitySnapshot(
 )
 
 /**
- * Monitors real-time AI engine readiness by combining:
- * 1. Device network availability
- * 2. AiProvider configuration status (FirebaseApp / AI Logic)
- * 3. Runtime consecutive failure circuit breaker
+ * Monitors real-time AI engine readiness:
+ * - When `localLlmEngine` is attached (100% offline LiteRT-LM mode), availability depends ONLY
+ *   on local model installation & initialization status (NEVER blocked by lack of internet).
+ * - Otherwise preserves network + provider readiness checks for standalone provider tests.
  */
 class AIAvailabilityManager(
     private val networkAvailability: ServiceAvailabilityProvider,
-    private val aiProvider: AiProvider
+    private val aiProvider: AIProvider,
+    private val localLlmEngine: LocalLLMEngine? = null
 ) {
     @Volatile
     private var consecutiveFailures: Int = 0
@@ -60,13 +61,40 @@ class AIAvailabilityManager(
 
     fun reportInferenceFailure(errorInfo: AssistantErrorInfo) {
         if (errorInfo.marksServiceUnavailable) {
-            consecutiveFailures += 1
+            consecutiveFailures = if (!errorInfo.isRetryable) 3 else consecutiveFailures + 1
             lastFailureReason = errorInfo.persianMessage
         }
         _availabilityState.value = computeSnapshot()
     }
 
     private fun computeSnapshot(): AiAvailabilitySnapshot {
+        val engine = localLlmEngine
+        if (engine != null) {
+            return when (engine.status) {
+                ModelStatus.READY -> AiAvailabilitySnapshot(
+                    status = AiAvailabilityStatus.AVAILABLE,
+                    isAvailable = true,
+                    reasonMessage = null
+                )
+                ModelStatus.LOADING -> AiAvailabilitySnapshot(
+                    status = AiAvailabilityStatus.TEMPORARILY_UNAVAILABLE,
+                    isAvailable = false,
+                    reasonMessage = "موتور هوش مصنوعی آفلاین در حال بارگذاری است؛ لطفاً چند لحظه صبر کنید."
+                )
+                ModelStatus.ERROR -> AiAvailabilitySnapshot(
+                    status = AiAvailabilityStatus.TEMPORARILY_UNAVAILABLE,
+                    isAvailable = false,
+                    reasonMessage = engine.errorMessage
+                        ?: "خطا در آماده‌سازی موتور هوش مصنوعی آفلاین. از بخش «راه‌اندازی هوش مصنوعی آفلاین» وضعیت را بررسی کنید."
+                )
+                ModelStatus.NOT_INSTALLED -> AiAvailabilitySnapshot(
+                    status = AiAvailabilityStatus.UNCONFIGURED,
+                    isAvailable = false,
+                    reasonMessage = "مدل هوش مصنوعی آفلاین (Gemma 3 1B IT) هنوز نصب و آماده نشده است. از دکمه «راه‌اندازی هوش مصنوعی آفلاین» مدل را دریافت کنید."
+                )
+            }
+        }
+
         val hasNetwork = networkAvailability.isAvailable.value
         if (!hasNetwork) {
             return AiAvailabilitySnapshot(
@@ -79,7 +107,7 @@ class AIAvailabilityManager(
             return AiAvailabilitySnapshot(
                 status = AiAvailabilityStatus.UNCONFIGURED,
                 isAvailable = false,
-                reasonMessage = "کلید API هوش مصنوعی تنظیم نشده است. لطفاً در منوی کشویی > تنظیمات، کلید Gemini API خود را وارد کنید."
+                reasonMessage = "سرویس هوش مصنوعی پیکربندی نشده است. لطفاً در منوی کشویی > راه‌اندازی هوش مصنوعی آفلاین یا تنظیمات، موتور را آماده کنید."
             )
         }
         if (consecutiveFailures >= 3) {
@@ -87,7 +115,7 @@ class AIAvailabilityManager(
                 status = AiAvailabilityStatus.TEMPORARILY_UNAVAILABLE,
                 isAvailable = false,
                 reasonMessage = lastFailureReason
-                    ?: "سرویس هوش مصنوعی موقتاً با خطا روبرو شد. لطفاً اتصال را بررسی کرده و دکمه تلاش مجدد را بزنید."
+                    ?: "سرویس هوش مصنوعی موقتاً با خطا روبرو شد. لطفاً دوباره تلاش کنید."
             )
         }
         return AiAvailabilitySnapshot(

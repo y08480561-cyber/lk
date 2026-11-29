@@ -19,10 +19,16 @@ import com.example.data.preferences.AssistantPersonality
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.PlannerRepository
 import com.example.domain.assistant.AiAvailabilitySnapshot
+import com.example.domain.assistant.AiInferenceResult
 import com.example.domain.assistant.AssistantSystemStatus
 import com.example.domain.assistant.ConversationEngine
 import com.example.domain.assistant.ConversationManager
+import com.example.domain.assistant.EngineBackendMode
+import com.example.domain.assistant.LocalLLMEngine
 import com.example.domain.assistant.MemorySearchHit
+import com.example.domain.assistant.ModelDownloadManager
+import com.example.domain.assistant.ModelDownloadSnapshot
+import com.example.domain.assistant.OfflineAiSetupStatus
 import com.example.domain.assistant.ReviewEnergyLevel
 import com.example.domain.assistant.ReviewObstacle
 import com.example.notifications.ReminderScheduler
@@ -51,7 +57,14 @@ class PlannerViewModel(
     private val reminderScheduler: ReminderScheduler,
     private val conversationEngine: ConversationEngine,
     private val availabilityProvider: ServiceAvailabilityProvider,
-    private val conversationManager: ConversationManager? = null
+    private val conversationManager: ConversationManager? = null,
+    private val aiGatewayClient: com.example.domain.assistant.AiGatewayClient = com.example.domain.assistant.AiGatewayClient(),
+    private val onSessionTokenChanged: ((String) -> Unit)? = null,
+    initialSessionToken: String = "",
+    private val defaultBackendUrl: String = com.example.BuildConfig.TAK1_BACKEND_URL,
+    private val localLLMEngine: LocalLLMEngine? = null,
+    private val modelDownloadManager: ModelDownloadManager? = null,
+    private val networkMonitor: ServiceAvailabilityProvider? = null
 ) : ViewModel() {
 
     private val pageSize = 20
@@ -66,6 +79,14 @@ class PlannerViewModel(
     private val _memorySearchResults = MutableStateFlow<List<MemorySearchHit>>(emptyList())
     private val _apiTestResult = MutableStateFlow<com.example.domain.assistant.ConnectionTestResult?>(null)
     private val _isTestingApi = MutableStateFlow(false)
+    private val _runtimeSessionToken = MutableStateFlow(initialSessionToken)
+    private val _localModelTestResult = MutableStateFlow<LocalModelTestResult?>(null)
+    private val _isTestingLocalModel = MutableStateFlow(false)
+
+    val modelDownloadState: StateFlow<ModelDownloadSnapshot> =
+        modelDownloadManager?.state ?: MutableStateFlow(ModelDownloadSnapshot())
+    val localModelTestResult: StateFlow<LocalModelTestResult?> = _localModelTestResult.asStateFlow()
+    val isTestingLocalModel: StateFlow<Boolean> = _isTestingLocalModel.asStateFlow()
 
     private val _feedback = MutableSharedFlow<ActionFeedback>()
     val feedback: SharedFlow<ActionFeedback> = _feedback.asSharedFlow()
@@ -96,6 +117,14 @@ class PlannerViewModel(
                     ?: repository.ensureDefaultSession()
             }
             conversationManager?.refreshAvailability()
+        }
+        if (localLLMEngine != null) {
+            viewModelScope.launch {
+                localLLMEngine.statusState.collect {
+                    availabilityProvider.refresh()
+                    conversationManager?.refreshAvailability()
+                }
+            }
         }
     }
 
@@ -129,6 +158,9 @@ class PlannerViewModel(
     private val sessionsFlow =
         conversationManager?.observeConversations() ?: repository.conversationSessions
 
+    private val streamingTextFlow: StateFlow<String?> =
+        conversationManager?.streamingText ?: MutableStateFlow(null)
+
     val assistantUiState: StateFlow<AssistantUiState> = combine(
         sessionsFlow,
         _activeSessionId,
@@ -146,7 +178,8 @@ class PlannerViewModel(
         preferencesRepository.preferencesFlow,
         repository.dailyReviews,
         repository.weeklyReviews,
-        _memorySearchResults
+        _memorySearchResults,
+        streamingTextFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val sessions = values[0] as List<com.example.data.local.entity.ConversationSessionEntity>
@@ -166,6 +199,7 @@ class PlannerViewModel(
         val dailyReviews = values[14] as List<DailyReviewEntity>
         val weeklyReviews = values[15] as List<WeeklyReviewEntity>
         val searchHits = values[16] as List<MemorySearchHit>
+        val streamText = values[17] as String?
 
         val effectiveAvailable = if (conversationManager != null) availSnap.isAvailable else netAvailable
         val effectiveStatus = when {
@@ -193,6 +227,7 @@ class PlannerViewModel(
             isServiceAvailable = effectiveAvailable,
             availabilityMessage = availSnap.reasonMessage,
             canSendMessage = !thinking && effectiveAvailable,
+            streamingText = streamText,
             errorMessage = errorMsg,
             lastFailedInput = failedInput,
             userMemories = memories,
@@ -231,7 +266,8 @@ class PlannerViewModel(
         repository.assistantMessages,
         _isAssistantThinking,
         _apiTestResult,
-        _isTestingApi
+        _isTestingApi,
+        _runtimeSessionToken
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         PlannerUiState(
@@ -249,7 +285,8 @@ class PlannerViewModel(
             reminders = values[9] as List<ReminderEntity>,
             assistantMessages = values[10] as List<com.example.data.local.entity.AssistantMessageEntity>,
             apiTestResult = values[12] as com.example.domain.assistant.ConnectionTestResult?,
-            isTestingApi = values[13] as Boolean
+            isTestingApi = values[13] as Boolean,
+            runtimeSessionToken = values[14] as String
         )
     }.stateIn(
         scope = viewModelScope,
@@ -1131,6 +1168,211 @@ class PlannerViewModel(
         }
     }
 
+    fun saveAiConfiguration(
+        providerId: String,
+        modelName: String,
+        fallbackProviderId: String,
+        fallbackModelName: String,
+        backendProxyUrl: String,
+        openAiCompatBaseUrl: String,
+        runtimeSessionToken: String
+    ) {
+        viewModelScope.launch {
+            val cleanToken = runtimeSessionToken.trim()
+            _runtimeSessionToken.value = cleanToken
+            onSessionTokenChanged?.invoke(cleanToken)
+            preferencesRepository.setAiConfiguration(
+                providerId = providerId,
+                modelName = modelName,
+                fallbackProviderId = fallbackProviderId,
+                fallbackModelName = fallbackModelName,
+                backendProxyUrl = backendProxyUrl,
+                openAiCompatBaseUrl = openAiCompatBaseUrl
+            )
+            refreshAiAvailability()
+            _feedback.emit(ActionFeedback.Success("تنظیمات ارائه‌دهنده و مدل هوش مصنوعی ذخیره شد (بدون ذخیره کلید محرمانه در دستگاه)."))
+        }
+    }
+
+    fun testAiConnection(
+        providerId: String,
+        modelName: String,
+        backendProxyUrl: String,
+        openAiCompatBaseUrl: String,
+        runtimeSessionToken: String
+    ) {
+        viewModelScope.launch {
+            _isTestingApi.value = true
+            _apiTestResult.value = null
+            try {
+                val effectiveBackend = backendProxyUrl.trim().ifBlank { defaultBackendUrl }
+                val provider = com.example.domain.assistant.AiProviderFactory.buildProvider(
+                    providerId = providerId,
+                    modelNameOverride = modelName,
+                    backendProxyUrl = effectiveBackend,
+                    openAiCompatBaseUrl = openAiCompatBaseUrl,
+                    sessionAuthToken = runtimeSessionToken.trim(),
+                    gatewayClient = aiGatewayClient
+                )
+                val res = provider.testConnection()
+                _apiTestResult.value = res
+                if (res.isSuccess) {
+                    _feedback.emit(ActionFeedback.Success("تست اتصال به ${provider.providerName} موفق بود!"))
+                } else {
+                    _feedback.emit(ActionFeedback.Error(res.message))
+                }
+            } catch (e: Exception) {
+                val safeMsg = com.example.domain.assistant.SecretRedactor.redact(e.localizedMessage)
+                val errResult = com.example.domain.assistant.ConnectionTestResult(
+                    isSuccess = false,
+                    statusCode = -1,
+                    latencyMs = 0L,
+                    message = "خطا در تست اتصال: $safeMsg",
+                    modelUsed = modelName,
+                    providerUsed = providerId
+                )
+                _apiTestResult.value = errResult
+                _feedback.emit(ActionFeedback.Error(errResult.message))
+            } finally {
+                _isTestingApi.value = false
+            }
+        }
+    }
+
+    fun cancelAssistantGeneration() {
+        conversationManager?.cancelGeneration()
+        localLLMEngine?.cancelActiveGeneration()
+    }
+
+    fun refreshOfflineModelState() {
+        val mgr = modelDownloadManager ?: return
+        val hasNet = networkMonitor?.refresh() ?: true
+        val current = mgr.refreshStateSnapshot()
+        if (current.status == OfflineAiSetupStatus.NOT_DOWNLOADED) {
+            mgr.markReadyToDownload(hasNetwork = hasNet)
+        }
+        refreshAiAvailability()
+    }
+
+    fun startModelDownload(
+        optionalToken: String? = null,
+        backendMode: EngineBackendMode = EngineBackendMode.CPU_SAFE
+    ) {
+        val mgr = modelDownloadManager ?: return
+        viewModelScope.launch {
+            val snapshot = mgr.startOrResumeDownload(
+                optionalBearerToken = optionalToken,
+                backendMode = backendMode
+            )
+            refreshAiAvailability()
+            when (snapshot.status) {
+                OfflineAiSetupStatus.READY ->
+                    _feedback.emit(ActionFeedback.Success("مدل آفلاین Gemma 3 1B IT نصب و آماده اجرا شد."))
+                OfflineAiSetupStatus.FAILED ->
+                    _feedback.emit(ActionFeedback.Error(snapshot.statusMessage))
+                else -> Unit
+            }
+        }
+    }
+
+    fun pauseModelDownload() {
+        modelDownloadManager?.pauseDownload()
+    }
+
+    fun cancelModelDownload() {
+        modelDownloadManager?.cancelDownload()
+        refreshAiAvailability()
+    }
+
+    fun deleteDownloadedModel() {
+        val mgr = modelDownloadManager ?: return
+        viewModelScope.launch {
+            mgr.deleteDownloadedModel()
+            _localModelTestResult.value = null
+            refreshAiAvailability()
+            _feedback.emit(ActionFeedback.Success("فایل مدل آفلاین از حافظه برنامه حذف شد."))
+        }
+    }
+
+    fun prepareLocalModel(backendMode: EngineBackendMode = EngineBackendMode.CPU_SAFE) {
+        val mgr = modelDownloadManager ?: return
+        viewModelScope.launch {
+            val res = mgr.prepareLocalEngine(backendMode)
+            refreshAiAvailability()
+            if (res.status == OfflineAiSetupStatus.READY) {
+                _feedback.emit(ActionFeedback.Success(res.statusMessage))
+            } else {
+                _feedback.emit(ActionFeedback.Error(res.statusMessage))
+            }
+        }
+    }
+
+    fun testLocalModelInference(prompt: String) {
+        val engine = localLLMEngine ?: return
+        val cleanPrompt = prompt.trim().ifBlank { "یک جمله کوتاه انگیزشی به فارسی بگو." }
+        viewModelScope.launch {
+            _isTestingLocalModel.value = true
+            _localModelTestResult.value = null
+            val startMs = System.currentTimeMillis()
+            try {
+                if (!engine.isReady()) {
+                    modelDownloadManager?.prepareLocalEngine(EngineBackendMode.CPU_SAFE)
+                }
+                val res = engine.generateDetailed(cleanPrompt)
+                val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                when (res) {
+                    is AiInferenceResult.Success -> {
+                        _localModelTestResult.value = LocalModelTestResult(
+                            isSuccess = true,
+                            prompt = cleanPrompt,
+                            responseText = res.text,
+                            latencyMs = latency,
+                            backendUsed = engine.activeBackendLabel
+                        )
+                    }
+                    is AiInferenceResult.NotConfigured -> {
+                        _localModelTestResult.value = LocalModelTestResult(
+                            isSuccess = false,
+                            prompt = cleanPrompt,
+                            responseText = "مدل آفلاین هنوز دانلود یا بارگذاری نشده است.",
+                            latencyMs = latency,
+                            backendUsed = engine.activeBackendLabel
+                        )
+                    }
+                    is AiInferenceResult.EmptyResponse -> {
+                        _localModelTestResult.value = LocalModelTestResult(
+                            isSuccess = false,
+                            prompt = cleanPrompt,
+                            responseText = "پاسخ خالی از موتور محلی دریافت شد.",
+                            latencyMs = latency,
+                            backendUsed = engine.activeBackendLabel
+                        )
+                    }
+                    is AiInferenceResult.Failure -> {
+                        _localModelTestResult.value = LocalModelTestResult(
+                            isSuccess = false,
+                            prompt = cleanPrompt,
+                            responseText = res.message ?: "خطای استنتاج آفلاین",
+                            latencyMs = latency,
+                            backendUsed = engine.activeBackendLabel
+                        )
+                    }
+                    else -> {
+                        _localModelTestResult.value = LocalModelTestResult(
+                            isSuccess = false,
+                            prompt = cleanPrompt,
+                            responseText = "خطای غیرمنتظره در اجرای آزمایشی مدل.",
+                            latencyMs = latency,
+                            backendUsed = engine.activeBackendLabel
+                        )
+                    }
+                }
+            } finally {
+                _isTestingLocalModel.value = false
+            }
+        }
+    }
+
     companion object {
         fun factory(app: PlanYarApplication): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
@@ -1141,8 +1383,14 @@ class PlannerViewModel(
                         preferencesRepository = app.preferencesRepository,
                         reminderScheduler = app.reminderScheduler,
                         conversationEngine = app.conversationEngine,
-                        availabilityProvider = app.networkMonitor,
-                        conversationManager = app.conversationManager
+                        availabilityProvider = app.localModelAvailabilityProvider,
+                        conversationManager = app.conversationManager,
+                        aiGatewayClient = app.gatewayClient,
+                        onSessionTokenChanged = { app.updateRuntimeSessionToken(it) },
+                        initialSessionToken = app.sessionAuthToken,
+                        localLLMEngine = app.localLLMEngine,
+                        modelDownloadManager = app.modelDownloadManager,
+                        networkMonitor = app.networkMonitor
                     ) as T
                 }
             }

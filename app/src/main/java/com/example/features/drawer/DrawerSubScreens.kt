@@ -1,5 +1,11 @@
 package com.example.features.drawer
 
+import android.app.AlarmManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,10 +29,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AlarmOn
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Shield
@@ -35,11 +44,16 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.example.domain.assistant.ConnectionTestResult
+import com.example.domain.assistant.ModelDownloadManager
+import com.example.domain.assistant.ModelDownloadSnapshot
+import com.example.domain.assistant.OfflineAiSetupStatus
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -50,6 +64,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.components.ConfirmDeleteDialog
@@ -302,6 +318,13 @@ fun ThemeCustomizationScreen(
 @Composable
 fun SettingsScreen(
     preferences: UserPreferences,
+    runtimeSessionToken: String = "",
+    apiTestResult: ConnectionTestResult? = null,
+    isTestingApi: Boolean = false,
+    onSaveAiConfiguration: (String, String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _, _ -> },
+    onTestAiConnection: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    modelDownloadSnapshot: ModelDownloadSnapshot = ModelDownloadSnapshot(),
+    onOpenOfflineAiSetup: () -> Unit = {},
     onSetNotifications: (Boolean) -> Unit,
     onSetDailySummary: (Boolean, Int, Int) -> Unit,
     onSetPersianDigits: (Boolean) -> Unit,
@@ -313,6 +336,7 @@ fun SettingsScreen(
     onBack: () -> Unit
 ) {
     val accent = LocalAccentTheme.current
+    val context = LocalContext.current
     var showTimePicker by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
 
@@ -330,12 +354,85 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
+                val isModelReady = modelDownloadSnapshot.status == OfflineAiSetupStatus.READY
+                Surface(shape = RoundedCornerShape(16.dp), color = DarkSurface, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.Memory,
+                                contentDescription = null,
+                                tint = if (isModelReady) SuccessGreen else accent.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "موتور هوش مصنوعی آفلاین (LiteRT-LM)",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = accent.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = "مدل زبانی ${ModelDownloadManager.MODEL_NAME} پس از یک بار دانلود، به‌صورت ۱۰۰٪ آفلاین و بدون نیاز به اینترنت یا سرور ابری روی گوشی شما اجرا می‌شود.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = DarkSurfaceElevated,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "وضعیت فعلی: ${modelDownloadSnapshot.status.persianTitle}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (isModelReady) SuccessGreen else TextPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = modelDownloadSnapshot.statusMessage,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                                if (modelDownloadSnapshot.activeBackendLabel.isNotBlank()) {
+                                    Text(
+                                        text = "شتاب‌دهنده فعال: ${modelDownloadSnapshot.activeBackendLabel}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = accent.primary
+                                    )
+                                }
+                            }
+                        }
+                        Button(
+                            onClick = onOpenOfflineAiSetup,
+                            colors = ButtonDefaults.buttonColors(containerColor = accent.primary, contentColor = Color.White),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_offline_ai_button")
+                        ) {
+                            Text("مدیریت و راه‌اندازی مدل آفلاین", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            item {
+                val canExactAlarms = remember(context) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                        am?.canScheduleExactAlarms() == true
+                    } else {
+                        true
+                    }
+                }
                 Surface(shape = RoundedCornerShape(16.dp), color = DarkSurface, modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text("اعلان‌ها و یادآورها", style = MaterialTheme.typography.titleMedium, color = accent.primary, fontWeight = FontWeight.Bold)
+                        Text("اعلان‌ها و یادآورها (AlarmManager)", style = MaterialTheme.typography.titleMedium, color = accent.primary, fontWeight = FontWeight.Bold)
                         SettingSwitchRow(
                             title = "فعال‌سازی اعلان‌های یادآور",
-                            subtitle = "ارسال اعلان محلی برای هدف‌ها، عادت‌ها و فعالیت‌ها",
+                            subtitle = "ارسال اعلان محلی دقیق برای هدف‌ها، عادت‌ها و یادآورها",
                             checked = preferences.notificationsEnabled,
                             onCheckedChange = onSetNotifications
                         )
@@ -347,12 +444,30 @@ fun SettingsScreen(
                                 onSetDailySummary(enabled, preferences.dailySummaryHour, preferences.dailySummaryMinute)
                             }
                         )
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !canExactAlarms) {
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                            data = Uri.parse("package:${context.packageName}")
+                                        }
+                                        context.startActivity(intent)
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Filled.AlarmOn, contentDescription = null, tint = accent.primary, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("اعطای دسترسی آلارم دقیق در تنظیمات اندروید", color = accent.primary)
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(
                                 onClick = { showTimePicker = true },
                                 colors = ButtonDefaults.buttonColors(containerColor = accent.pillBg, contentColor = accent.primary),
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
                                 Text("تنظیم ساعت مرور")
                             }
@@ -360,7 +475,7 @@ fun SettingsScreen(
                                 onClick = onTestNotification,
                                 colors = ButtonDefaults.buttonColors(containerColor = accent.primary, contentColor = Color.White),
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
                                 Icon(Icons.Filled.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -562,9 +677,9 @@ fun AboutAndGuideScreen(
             item {
                 Surface(shape = RoundedCornerShape(16.dp), color = DarkSurface, modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("امکانات دستیار هوشمند", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+                        Text("هوش مصنوعی کاملاً آفلاین LiteRT-LM", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
                         Text(
-                            text = "دستیار هوشمند همراه تک1 مجهز به مدل هوش مصنوعی پیشرفته جمینای (Gemini) با دسترسی کامل به اهداف، فعالیت‌ها، عادت‌ها و روتین‌های شما است. می‌توانید هر سوالی بپرسید و دستورات برنامه‌ریزی را مستقیماً اجرا کنید. در شرایط عدم دسترسی به اینترنت، پردازشگر محلی به عنوان پشتیبان فعال خواهد بود.",
+                            text = "دستیار هوشمند همراه تک1 از موتور رسمی Google LiteRT-LM و مدل Gemma 3 1B IT روی خود گوشی استفاده می‌کند. مدل فقط یک‌بار از مخزن رسمی دانلود شده و پس از آن تمام مکالمات، ابزارهای ثبت کار و یادآورهای AlarmManager بدون اینترنت اجرا می‌شوند.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary
                         )

@@ -39,8 +39,8 @@ class ErrorHandler {
         when (result) {
             is AiInferenceResult.NotConfigured -> AssistantErrorInfo(
                 code = AssistantErrorCode.UNCONFIGURED,
-                persianMessage = "کلید API سرویس هوش مصنوعی تنظیم نشده است. لطفاً در منوی کشویی > تنظیمات، کلید Gemini API خود را وارد کنید.",
-                englishMessage = "Gemini API key is not configured. Please enter your API key in Settings or configure GEMINI_API_KEY.",
+                persianMessage = "سرویس هوش مصنوعی ($providerName) پیکربندی نشده است. لطفاً در تنظیمات، آدرس سرور واسط یا سرویس OpenAI-Compatible و توکن نشست را تنظیم کنید.",
+                englishMessage = "AI service ($providerName) is not configured. Please configure the Backend Proxy or OpenAI-compatible endpoint in Settings.",
                 isRetryable = false,
                 marksServiceUnavailable = true
             )
@@ -87,19 +87,15 @@ class ErrorHandler {
 
             401 -> AssistantErrorInfo(
                 code = AssistantErrorCode.INVALID_KEY,
-                persianMessage = "کلید API نامعتبر است یا منقضی شده است (خطای ۴۰۱). لطفاً در بخش تنظیمات یا پنل Secrets کلید معتبر وارد کنید.",
-                englishMessage = "Invalid or expired API Key (HTTP 401). Please verify your key.",
+                persianMessage = "احراز هویت سرویس یا توکن نشست نامعتبر/منقضی است (خطای ۴۰۱). لطفاً توکن یا کلید سمت سرور را بررسی کنید.",
+                englishMessage = "Invalid or expired authentication token or server key (HTTP 401).",
                 isRetryable = false,
                 marksServiceUnavailable = true
             )
 
             403 -> AssistantErrorInfo(
                 code = AssistantErrorCode.FORBIDDEN,
-                persianMessage = if (bodyLower.contains("app check")) {
-                    "احراز هویت برنامه (App Check) توسط گوگل رد شد (خطای ۴۰۳). برای استفاده مستقیم می‌توانید کلید API شخصی در تنظیمات وارد کنید."
-                } else {
-                    "دسترسی به سرویس هوش مصنوعی رد شد (خطای ۴۰۳). بررسی کنید دسترسی API برای این کلید فعال باشد."
-                },
+                persianMessage = "دسترسی به سرویس هوش مصنوعی رد شد (خطای ۴۰۳). مجوزهای سرویس یا سرور واسط را بررسی کنید.",
                 englishMessage = "Access forbidden by AI service (HTTP 403).",
                 isRetryable = false,
                 marksServiceUnavailable = true
@@ -153,7 +149,7 @@ class ErrorHandler {
             AiAvailabilityStatus.UNCONFIGURED -> AssistantErrorInfo(
                 code = AssistantErrorCode.UNCONFIGURED,
                 persianMessage = snapshot.reasonMessage
-                    ?: "سرویس هوش مصنوعی در این محیط پیکربندی نشده است. لطفاً کلید API را در تنظیمات وارد کنید.",
+                    ?: "سرویس هوش مصنوعی پیکربندی نشده است. لطفاً آدرس سرور واسط یا سرویس OpenAI-Compatible را در تنظیمات وارد کنید.",
                 englishMessage = "The AI service is not configured in this environment.",
                 isRetryable = false,
                 marksServiceUnavailable = true
@@ -179,7 +175,7 @@ class ErrorHandler {
     }
 
     fun mapException(throwable: Throwable): AssistantErrorInfo {
-        val msg = throwable.message.orEmpty().lowercase()
+        val msg = SecretRedactor.redact(throwable.message).lowercase()
         return when {
             throwable is UnknownHostException || throwable is ConnectException || msg.contains("unable to resolve host") || msg.contains("no address associated with hostname") ->
                 AssistantErrorInfo(

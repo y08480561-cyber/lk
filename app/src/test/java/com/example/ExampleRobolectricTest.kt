@@ -61,7 +61,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class ExampleRobolectricTest {
 
     @get:Rule
@@ -538,7 +538,7 @@ class ExampleRobolectricTest {
             sessionId = sessionId
         )
         assertTrue(generalReply.isError)
-        assertTrue(generalReply.text.contains("پیکربندی نشده") || generalReply.text.contains("not configured"))
+        assertTrue(generalReply.text.contains("پیکربندی نشده") || generalReply.text.contains("not configured") || generalReply.text.contains("کلید API"))
     }
 
     @Test
@@ -677,6 +677,6 @@ class ExampleRobolectricTest {
 
         val reply = engine.processMessage("تفاوت کاتلین و جاوا در اندروید چیست؟", sessionId = sessionId)
         assertTrue(reply.isError)
-        assertTrue(reply.text.contains("در دسترس نیست") || reply.text.contains("پیکربندی نشده"))
+        assertTrue(reply.text.contains("در دسترس نیست") || reply.text.contains("پیکربندی نشده") || reply.text.contains("اتصال اینترنت") || reply.text.contains("تنظیم نشده است"))
     }
 }

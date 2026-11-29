@@ -28,7 +28,8 @@ class ConversationManager(
     val conversationEngine: ConversationEngine,
     val availabilityManager: AIAvailabilityManager,
     val errorHandler: ErrorHandler,
-    private val personalityProvider: (() -> AssistantPersonality)? = null
+    private val personalityProvider: (() -> AssistantPersonality)? = null,
+    private val localLLMEngine: LocalLLMEngine? = null
 ) {
     private val _systemStatus = MutableStateFlow(
         if (availabilityManager.currentSnapshot().isAvailable) {
@@ -39,7 +40,14 @@ class ConversationManager(
     )
     val systemStatus: StateFlow<AssistantSystemStatus> = _systemStatus.asStateFlow()
 
+    private val _streamingText = MutableStateFlow<String?>(null)
+    val streamingText: StateFlow<String?> = _streamingText.asStateFlow()
+
     val availabilityState: StateFlow<AiAvailabilitySnapshot> = availabilityManager.availabilityState
+
+    fun cancelGeneration() {
+        localLLMEngine?.cancelActiveGeneration()
+    }
 
     fun observeConversations(): Flow<List<ConversationSessionEntity>> =
         historyRepository.observeConversations()
@@ -141,6 +149,7 @@ class ConversationManager(
 
         // Step 2: Transition to LOADING, then FETCHING while pulling isolated memory + context
         _systemStatus.value = AssistantSystemStatus.LOADING
+        _streamingText.value = null
 
         return try {
             _systemStatus.value = AssistantSystemStatus.FETCHING
@@ -159,7 +168,8 @@ class ConversationManager(
                 sessionId = conversationId,
                 personality = personality,
                 idempotencyKey = clientMessageId,
-                skipUserMessagePersist = true
+                skipUserMessagePersist = true,
+                onStreamingChunk = { partial -> _streamingText.value = partial }
             )
 
             // Sync isolated ConversationMemory with the assistant reply
@@ -194,6 +204,8 @@ class ConversationManager(
                 answer = info.persianMessage,
                 isError = true
             )
+        } finally {
+            _streamingText.value = null
         }
     }
 

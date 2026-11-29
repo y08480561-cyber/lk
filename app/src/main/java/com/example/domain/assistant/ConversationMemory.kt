@@ -84,10 +84,7 @@ class ConversationMemory(
                     }
                 }
             }
-            val candidateTopic = extractTopicCandidate(clean)
-            if (candidateTopic.isNotBlank()) {
-                activeTopic = candidateTopic
-            }
+            activeTopic = resolveNextActiveTopic(activeTopic, clean)
         }
 
         val allMessages = historyRepository.getAllMessages(conversationId)
@@ -235,7 +232,8 @@ class ConversationMemory(
     private fun extractPreferenceOrGoalStatement(text: String): String? {
         val markers = listOf(
             "دوست دارم", "ترجیح می‌دهم", "ترجیح میدم", "هدفم", "امتحان دارم",
-            "قراره", "می‌خوام", "میخوام", "علاقه دارم", "کار می‌کنم", "کار میکنم",
+            "قراره", "می‌خوام", "میخوام", "می‌خواهم", "میخواهم",
+            "قصد دارم", "تصمیم دارم", "علاقه دارم", "کار می‌کنم", "کار میکنم",
             "i prefer", "my goal", "i want to", "i'm working on", "i am studying"
         )
         val lower = text.lowercase()
@@ -245,11 +243,67 @@ class ConversationMemory(
         return null
     }
 
-    private fun extractTopicCandidate(text: String): String {
-        val cleaned = text.replace("\n", " ").trim()
-        val isMetaQuestion = cleaned.length < 18 && (cleaned.contains("چی بود") || cleaned.contains("یادت"))
-        if (isMetaQuestion || cleaned.length < 8) return ""
-        return cleaned.take(70)
+    internal fun resolveNextActiveTopic(currentActiveTopic: String, userMessage: String): String {
+        val cleaned = userMessage.replace("\n", " ").trim()
+        if (cleaned.length < 8) return currentActiveTopic
+
+        val lower = cleaned.lowercase()
+        val isGreetingOnly = lower in setOf(
+            "سلام", "سلام خوبی", "درود", "مرسی", "ممنون", "تشکر", "باشه", "اوکی", "بله", "خیر", "نه", "لغو"
+        )
+        if (isGreetingOnly) return currentActiveTopic
+
+        val isMetaMemoryQuestion = cleaned.length < 28 &&
+            (cleaned.contains("چی بود") || cleaned.contains("یادت"))
+        if (isMetaMemoryQuestion) return currentActiveTopic
+
+        if (currentActiveTopic.isBlank()) {
+            return cleaned.take(80)
+        }
+
+        val explicitTopicShift = listOf(
+            "موضوع جدید", "بحث جدید", "یک سوال دیگه", "یک سؤال دیگه", "سوال دیگر", "سؤال دیگر",
+            "بگذریم", "بریم سراغ", "تغییر موضوع", "change topic", "new topic"
+        ).any { lower.contains(it) }
+        if (explicitTopicShift) {
+            return cleaned.take(80)
+        }
+
+        // Anaphoric / contextual follow-up cues must preserve current activeTopic
+        val hasAnaphoraOrFollowUpCue = listOf(
+            " آن ", " آن؟", " این ", " همین ", " اون ", "اون یکی",
+            "درباره‌اش", "دربارش", "موردش", "هزینه‌اش", "هزینه اش", "امکاناتش",
+            "مراحلش", "ادامه", "بیشتر توضیح", "توضیح بده", "چند تا", "چیکار کنم",
+            "نیاز دارم", "لازمه", "لازم دارم", "چه امکاناتی", "چقدر زمان", "چقدر طول",
+            "how much", "what about it", "more details", "for that", "for this"
+        ).any { lower.contains(it) } ||
+            lower.startsWith("حالا ") ||
+            lower.startsWith("خب ") ||
+            lower.startsWith("پس ") ||
+            lower.contains("هزینه آن") ||
+            lower.contains("ساخت آن")
+
+        if (hasAnaphoraOrFollowUpCue) {
+            return currentActiveTopic
+        }
+
+        val currentTokens = tokenizeMeaningful(currentActiveTopic).toSet()
+        val newTokens = tokenizeMeaningful(cleaned).toSet()
+        val hasOverlap = currentTokens.any { it in newTokens }
+        if (hasOverlap) {
+            return currentActiveTopic
+        }
+
+        // Short implicit questions (< 45 chars and <= 3 meaningful tokens) stay attached to activeTopic
+        // unless they are clearly standalone entity/fact questions (e.g. "پایتخت ژاپن چیست؟")
+        val isExplicitFactDefinition = cleaned.contains("چیست") || cleaned.contains("کیست") ||
+            cleaned.contains("تفاوت ") || cleaned.contains("چرا ")
+        if (cleaned.length < 45 && newTokens.size <= 3 && !isExplicitFactDefinition) {
+            return currentActiveTopic
+        }
+
+        // Distinct standalone topic with zero overlap
+        return if (newTokens.size >= 2) cleaned.take(80) else currentActiveTopic
     }
 
     private fun isNameQuestion(query: String): Boolean {

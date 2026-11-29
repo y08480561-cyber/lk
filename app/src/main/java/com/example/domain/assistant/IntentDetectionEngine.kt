@@ -1,6 +1,7 @@
 package com.example.domain.assistant
 
 import android.util.Log
+import com.example.data.local.entity.AssistantMessageEntity
 import com.example.utilities.JalaliCalendar
 import com.example.utilities.PersianTextUtils
 import kotlinx.coroutines.CancellationException
@@ -9,13 +10,15 @@ import org.json.JSONObject
 private const val TAG = "IntentDetectionEngine"
 
 class IntentDetectionEngine(
-    private val aiProvider: AiProvider = FirebaseAiProvider()
+    private val aiProvider: AIProvider = UnconfiguredAiProvider()
 ) {
 
     suspend fun detect(
         userMessage: String,
         lastAssistantText: String?,
-        allowRemoteModel: Boolean
+        allowRemoteModel: Boolean,
+        recentHistory: List<AssistantMessageEntity> = emptyList(),
+        activeTopic: String = ""
     ): DetectedIntent {
         val trimmed = userMessage.trim()
         val normalized = normalizeColloquial(PersianTextUtils.toEnglishDigits(trimmed))
@@ -30,9 +33,29 @@ class IntentDetectionEngine(
             )
         }
 
+        // Explicit Persian idioms / opinion questions / general business conversations
+        if (isGeneralConversationalIdiomOrOpinion(normalized)) {
+            return DetectedIntent(
+                intentType = "GENERAL_CHAT",
+                requiresTool = false,
+                tool = null,
+                detectedLanguage = lang
+            )
+        }
+
+        // Text summarization request (must NOT route to planner QUERY_SUMMARY)
+        if (isTextSummarizationRequest(normalized)) {
+            return DetectedIntent(
+                intentType = "SUMMARIZATION",
+                requiresTool = false,
+                tool = null,
+                detectedLanguage = lang
+            )
+        }
+
         // Check memory candidate statement (e.g., "ساعت ۱۱ می‌خوابم", "صبح‌ها آزادترم")
         detectMemoryCandidate(trimmed, normalized)?.let { (level, content) ->
-            if (!hasPlannerActionCue(normalized)) {
+            if (!hasPlannerActionCue(normalized, activeTopic, recentHistory)) {
                 return DetectedIntent(
                     intentType = "MEMORY_ACTION",
                     requiresTool = true,
@@ -63,7 +86,7 @@ class IntentDetectionEngine(
                 lastAssistantText.contains("مرور پایان روز")
             )
 
-        if (!hasPendingForm && !hasPlannerActionCue(normalized)) {
+        if (!hasPendingForm && !hasPlannerActionCue(normalized, activeTopic, recentHistory)) {
             return DetectedIntent(
                 intentType = "GENERAL_CHAT",
                 requiresTool = false,
@@ -73,34 +96,45 @@ class IntentDetectionEngine(
         }
 
         if (!allowRemoteModel || !aiProvider.isConfigured) {
-            return detectLocal(trimmed, normalized, lastAssistantText, lang)
+            return detectLocal(trimmed, normalized, lastAssistantText, lang, recentHistory, activeTopic)
         }
 
         val todayJalali = JalaliCalendar.formatEpochDayWithWeekday(JalaliCalendar.todayEpochDay())
+        val recentContextText = recentHistory.takeLast(4).joinToString(" | ") {
+            val role = if (it.isFromUser) "کاربر" else "دستیار"
+            "$role: ${it.text.take(80)}"
+        }.ifBlank { "ندارد" }
+
         return try {
             val prompt = """
                 تحلیل دقیق نیت و استخراج پارامتر برای دستیار هوشمند (زبان فارسی و انگلیسی):
                 تاریخ امروز: $todayJalali
+                موضوع فعال گفتگو: ${activeTopic.ifBlank { "نامشخص" }}
+                خلاصه پیام‌های اخیر: $recentContextText
                 پیام قبلی دستیار: "${lastAssistantText ?: "ندارد"}"
                 پیام کاربر (ممکن است محاوره‌ای یا دارای غلط املایی باشد): "$trimmed"
 
                 قوانین:
                 1. اگر کاربر فقط می‌پرسد می‌توانی هدف/کار/عادت ثبت کنی و هنوز عنوان مشخصی نداده، requiresTool=false و tool=NONE بگذار.
-                2. اگر در پیام قبلی از کاربر عنوان یا اطلاعات مرور صبحگاهی/شبانه خواسته شده و الان کاربر جزئیات را داده، ابزار متناسب را انتخاب کن.
-                3. دستورات انگلیسی و فارسی هر دو پشتیبانی شوند؛ مثل:
+                2. اگر پیام درباره موضوعی غیر از برنامه‌ریزی شخصی اپ است (مثل ساخت فروشگاه اینترنتی، برنامه اجرایی پروژه یا کسب‌وکار، خلاصه‌سازی متن، تحلیل منطقی/ریاضی، ضرب‌المثل‌هایی مثل «سنگ روی یخ»)، حتماً requiresTool=false و tool=NONE بگذار.
+                3. اگر در پیام قبلی از کاربر عنوان یا اطلاعات مرور صبحگاهی/شبانه خواسته شده و الان کاربر جزئیات را داده، ابزار متناسب را انتخاب کن.
+                4. دستورات انگلیسی و فارسی هر دو پشتیبانی شوند؛ مثل:
                    - "Add exercise tomorrow at 8 AM." -> tool=CREATE_TASK, title="exercise", daysFromNow=1, time="08:00"
                    - "Move my unfinished tasks to tomorrow." -> tool=RESCHEDULE_PLAN, isSensitive=true
                    - "Show my highest priority tasks." -> tool=QUERY_HIGH_PRIORITY
                    - "Mark today's reading task as completed." -> tool=COMPLETE_TASK, title="reading"
                    - "مرور صبحگاهی" -> MORNING_REVIEW، "مرور شبانه" -> EVENING_REVIEW، "مرور هفتگی" -> WEEKLY_REVIEW
                    - "برنامه بلندمدت" -> LONG_TERM_PLAN، "اهداف عقب‌افتاده" -> CHECK_DELAYED_GOALS
-                4. برای حذف کار/هدف/عادت یا جابجایی برنامه (DELETE_*, RESCHEDULE_PLAN, SAVE_MEMORY)، حتماً isSensitive=true بگذار.
-                5. اگر کاربر ترجیح یا محدودیت زمانی شخصی گفت، memoryLevel و memoryContent را پر کن. اگر جستجو در حافظه خواست، tool=SEARCH_MEMORY و searchQuery را پر کن.
-                6. زبان پاسخ را در language ('fa' یا 'en') مشخص کن.
+                   - "ساعت ۸ یادآور آب خوردن بذار" -> tool=CREATE_REMINDER, title="آب خوردن", hour=8, minute=0
+                   - "یادآورهای من را نشان بده" -> tool=LIST_REMINDERS
+                   - "یادآور جلسه را حذف کن" -> tool=DELETE_REMINDER, title="جلسه", isSensitive=true
+                5. برای حذف کار/هدف/عادت/یادآور یا جابجایی برنامه (DELETE_*, RESCHEDULE_PLAN, SAVE_MEMORY)، حتماً isSensitive=true بگذار.
+                6. اگر کاربر ترجیح یا محدودیت زمانی شخصی گفت، memoryLevel و memoryContent را پر کن. اگر جستجو در حافظه خواست، tool=SEARCH_MEMORY و searchQuery را پر کن.
+                7. زبان پاسخ را در language ('fa' یا 'en') مشخص کن.
             """.trimIndent()
 
             val jsonStr = aiProvider.detectStructuredIntent(prompt)
-                ?: return detectLocal(trimmed, normalized, lastAssistantText, lang)
+                ?: return detectLocal(trimmed, normalized, lastAssistantText, lang, recentHistory, activeTopic)
 
             val json = JSONObject(jsonStr)
             val requiresTool = json.optBoolean("requiresTool", false)
@@ -128,8 +162,8 @@ class IntentDetectionEngine(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Remote intent failed, using local analyzer: ${e.message}")
-            detectLocal(trimmed, normalized, lastAssistantText, lang)
+            Log.w(TAG, "Remote intent failed, using local analyzer: ${SecretRedactor.redact(e.message)}")
+            detectLocal(trimmed, normalized, lastAssistantText, lang, recentHistory, activeTopic)
         }
     }
 
@@ -137,11 +171,15 @@ class IntentDetectionEngine(
         raw: String,
         normalizedInput: String = normalizeColloquial(PersianTextUtils.toEnglishDigits(raw.trim())),
         lastAssistantText: String? = null,
-        lang: String = detectLanguage(raw)
+        lang: String = detectLanguage(raw),
+        recentHistory: List<AssistantMessageEntity> = emptyList(),
+        activeTopic: String = ""
     ): DetectedIntent {
         val s = normalizedInput
         val lower = s.lowercase()
         if (isPureGreeting(s)) return DetectedIntent("GREETING", false, null, detectedLanguage = lang)
+        if (isGeneralConversationalIdiomOrOpinion(s)) return DetectedIntent("GENERAL_CHAT", false, null, detectedLanguage = lang)
+        if (isTextSummarizationRequest(s)) return DetectedIntent("SUMMARIZATION", false, null, detectedLanguage = lang)
         if (isCapabilityQuestionWithoutDetails(s)) return DetectedIntent("PLANNING", false, null, detectedLanguage = lang)
 
         if (!lastAssistantText.isNullOrBlank()) {
@@ -159,13 +197,27 @@ class IntentDetectionEngine(
             }
         }
 
+        // Guard: non-planner project/business execution plans must NOT trigger DAILY_PLAN
+        if (isNonPlannerProjectContext(s, activeTopic, recentHistory)) {
+            return DetectedIntent("GENERAL_CHAT", false, null, detectedLanguage = lang)
+        }
+
         return when {
+            (s.contains("حذف") || s.contains("پاک کن") || lower.contains("delete") || lower.contains("remove")) && (s.contains("یادآور") || lower.contains("reminder")) ->
+                DetectedIntent("REMINDER_ACTION", true, "DELETE_REMINDER", isSensitive = true, detectedLanguage = lang)
             (s.contains("حذف") || s.contains("پاک کن") || lower.contains("delete") || lower.contains("remove")) && (s.contains("هدف") || lower.contains("goal")) ->
                 DetectedIntent("GOAL_ACTION", true, "DELETE_GOAL", isSensitive = true, detectedLanguage = lang)
             (s.contains("حذف") || s.contains("پاک کن") || lower.contains("delete") || lower.contains("remove")) && (s.contains("عادت") || lower.contains("habit")) ->
                 DetectedIntent("HABIT_ACTION", true, "DELETE_HABIT", isSensitive = true, detectedLanguage = lang)
             s.contains("حذف") || s.contains("پاک کن") || lower.contains("delete") || lower.contains("remove") ->
                 DetectedIntent("TASK_ACTION", true, "DELETE_TASK", isSensitive = true, detectedLanguage = lang)
+
+            (s.contains("لیست یادآور") || s.contains("یادآورها") || s.contains("چه یادآور") || lower.contains("list reminder") || lower.contains("my reminders")) ->
+                DetectedIntent("REMINDER_ACTION", true, "LIST_REMINDERS", detectedLanguage = lang)
+            (s.contains("تغییر") || s.contains("ویرایش")) && (s.contains("یادآور") || lower.contains("reminder")) ->
+                DetectedIntent("REMINDER_ACTION", true, "UPDATE_REMINDER", detectedLanguage = lang)
+            isPureReminderCreationRequest(s, lower) ->
+                DetectedIntent("REMINDER_ACTION", true, "CREATE_REMINDER", detectedLanguage = lang)
 
             s.contains("مرور صبح") || s.contains("چک‌پوینت صبح") || lower.contains("morning review") || lower.contains("morning checkpoint") ->
                 DetectedIntent("MORNING_REVIEW", true, "MORNING_REVIEW", detectedLanguage = lang)
@@ -208,10 +260,10 @@ class IntentDetectionEngine(
             s.contains("تقسیم") || s.contains("خرد کن") || s.contains("مراحل هدف") || lower.contains("split goal") ->
                 DetectedIntent("GOAL_ACTION", true, "SPLIT_GOAL", detectedLanguage = lang)
 
-            s.contains("خلاصه") || s.contains("پیشرفت") || s.contains("عملکرد") || s.contains("پیشنهاد بهبود") || (s.contains("تحلیل") && !s.contains("عادت")) ->
+            isPlannerSummaryOrAnalysisRequest(s) ->
                 DetectedIntent("RECOMMENDATION_QUERY", true, "QUERY_SUMMARY", detectedLanguage = lang)
 
-            s.contains("انجام نشده") || s.contains("باقیمانده") || s.contains("عقب") || s.contains("ناتمام") || lower.contains("unfinished") ->
+            s.contains("انجام نشده") || s.contains("باقیمانده") || s.contains("کارهای عقب") || s.contains("ناتمام") || lower.contains("unfinished") ->
                 DetectedIntent("TASK_ACTION", true, "QUERY_UNFINISHED", detectedLanguage = lang)
 
             (s.contains("این هفته") && (s.contains("برنامه") || s.contains("بچین"))) || lower.contains("weekly plan") ->
@@ -220,15 +272,13 @@ class IntentDetectionEngine(
             hasTaskCreationCue(s) ->
                 DetectedIntent("TASK_ACTION", true, "CREATE_TASK", detectedLanguage = lang)
 
-            s.startsWith("هدف") || s.contains("ساخت هدف") || s.contains("هدف جدید") || s.contains("ثبت هدف") || lower.contains("create goal") ->
+            hasGoalCreationCue(s, lower) ->
                 DetectedIntent("GOAL_ACTION", true, "CREATE_GOAL", detectedLanguage = lang)
 
-            s.startsWith("عادت") || s.contains("ساخت عادت") || s.contains("عادت جدید") || s.contains("ثبت عادت") || lower.contains("create habit") ->
+            hasHabitCreationCue(s, lower) ->
                 DetectedIntent("HABIT_ACTION", true, "CREATE_HABIT", detectedLanguage = lang)
 
-            s.contains("برنامه روزانه") || s.contains("برنامه امروز") || s.contains("برنامه سبک") || s.contains("زمان‌بندی") || s.contains("بچین") ||
-                lower.contains("schedule") || lower.contains("daily plan") ||
-                (s.contains("برنامه") && !s.contains("تمرین") && !s.contains("ورزش") && !s.contains("غذا")) ->
+            isDailyPlannerSchedulingRequest(s, lower) ->
                 DetectedIntent("PLANNING", true, "DAILY_PLAN", detectedLanguage = lang)
 
             else -> DetectedIntent("GENERAL_CHAT", false, null, detectedLanguage = lang)
@@ -250,13 +300,115 @@ class IntentDetectionEngine(
     }
 
     private fun detectMemoryCandidate(raw: String, normalized: String): Pair<String, String>? {
+        val hasPersonalScheduleOrHabitCue =
+            normalized.contains("می‌خوابم") || normalized.contains("میخوابم") ||
+                normalized.contains("بیدار میشم") || normalized.contains("بیدار بشم") ||
+                normalized.contains("بیدار شوم") || normalized.contains("وقت آزادم") ||
+                normalized.contains("سر کارم") || normalized.contains("صبح‌ها") ||
+                normalized.contains("صبحها") || normalized.contains("شب‌ها") ||
+                normalized.contains("شبها") || normalized.contains("ساعت ")
+
+        val hasPersonalPrefCue =
+            normalized.contains("دوست دارم") || normalized.contains("ترجیح میدم") ||
+                normalized.contains("ترجیح می‌دهم") || normalized.contains("یادت باشه") ||
+                ((normalized.contains("میخواهم") || normalized.contains("می‌خواهم")) &&
+                    hasPersonalScheduleOrHabitCue &&
+                    !normalized.contains("فروشگاه") &&
+                    !normalized.contains("سایت") &&
+                    !normalized.contains("پروژه"))
+
         return when {
-            (normalized.contains("می‌خوابم") || normalized.contains("میخوابم") || normalized.contains("بیدار میشم") || normalized.contains("وقت آزادم") || normalized.contains("سر کارم")) &&
-                raw.length in 10..140 -> "CONSTRAINT" to raw.trim()
-            (normalized.contains("دوست دارم") || normalized.contains("ترجیح میدم") || normalized.contains("ترجیح می‌دهم") || normalized.contains("یادت باشه")) &&
-                raw.length in 10..140 -> "PREFERENCE" to raw.trim()
+            (normalized.contains("می‌خوابم") || normalized.contains("میخوابم") ||
+                normalized.contains("بیدار میشم") || normalized.contains("وقت آزادم") ||
+                normalized.contains("سر کارم")) && raw.length in 10..140 ->
+                "CONSTRAINT" to raw.trim()
+            hasPersonalPrefCue && raw.length in 10..140 ->
+                "PREFERENCE" to raw.trim()
             else -> null
         }
+    }
+
+    private fun isGeneralConversationalIdiomOrOpinion(s: String): Boolean {
+        val idiomOrOpinion = s.contains("سنگ روی یخ") ||
+            s.contains("به نظرت") ||
+            s.contains("فکر می‌کنی") ||
+            s.contains("فکر میکنی") ||
+            (s.contains("بدون برنامه") && !s.contains("برنامه بچین") && !s.contains("برنامه بساز"))
+        return idiomOrOpinion && !hasExplicitPlannerCommand(s)
+    }
+
+    private fun isTextSummarizationRequest(s: String): Boolean {
+        val asksSummary = s.contains("خلاصه کن") || s.contains("خلاصه‌اش کن") || s.contains("خلاصه اش کن") ||
+            s.contains("خلاصه‌سازی") || s.contains("خلاصه سازی") || s.lowercase().contains("summarize")
+        if (!asksSummary) return false
+        val targetsPlannerData = s.contains("عملکرد") || s.contains("پیشرفت") || s.contains("گزارش") ||
+            s.contains("عادت") || s.contains("کارهای") || s.contains("وظایف") || s.contains("این هفته")
+        return !targetsPlannerData
+    }
+
+    private fun isPlannerSummaryOrAnalysisRequest(s: String): Boolean {
+        val hasSummaryWord = s.contains("خلاصه") && (
+            s.contains("پیشرفت") || s.contains("عملکرد") || s.contains("برنامه") ||
+                s.contains("هفته") || s.contains("کار") || s.contains("هدف") || s.contains("عادت")
+            )
+        val hasProgressOrRecommendation = s.contains("پیشرفت") || s.contains("عملکرد") || s.contains("پیشنهاد بهبود")
+        val hasPlannerAnalysis = s.contains("تحلیل") && !s.contains("عادت") && (
+            s.contains("عملکرد") || s.contains("پیشرفت") || s.contains("برنامه") ||
+                s.contains("کارها") || s.contains("وظایف") || s.contains("هفته") || s.contains("امروز")
+            )
+        return hasSummaryWord || hasProgressOrRecommendation || hasPlannerAnalysis
+    }
+
+    private fun isNonPlannerProjectContext(
+        s: String,
+        activeTopic: String,
+        recentHistory: List<AssistantMessageEntity>
+    ): Boolean {
+        val nonPlannerKeywords = listOf(
+            "فروشگاه", "کسب‌وکار", "کسب و کار", "بیزینس", "استارتاپ", "تجارت",
+            "وب‌سایت", "وبسایت", "سایت", "اپلیکیشن", "پروژه", "برنامه اجرایی",
+            "بازاریابی", "مارکتینگ", "مشتری", "درآمد", "محصول", "طراحی"
+        )
+        val hasExplicitDailySchedule = s.contains("برنامه روزانه") || s.contains("برنامه امروز") ||
+            s.contains("برنامه فردا") || s.contains("برنامه سبک") || s.contains("زمان‌بندی")
+        if (hasExplicitDailySchedule) return false
+
+        if (nonPlannerKeywords.any { s.contains(it) }) return true
+
+        val topicLower = activeTopic.lowercase()
+        val recentText = recentHistory.takeLast(4).joinToString(" ") { it.text }
+        val inProjectTopic = nonPlannerKeywords.any { topicLower.contains(it) || recentText.contains(it) }
+        return inProjectTopic && (s.contains("برنامه") || s.contains("اجرایی") || s.contains("مرحله")) &&
+            !hasExplicitPlannerCommand(s)
+    }
+
+    private fun hasExplicitPlannerCommand(s: String): Boolean {
+        return s.contains("ثبت کار") || s.contains("افزودن کار") || s.contains("ثبت هدف") ||
+            s.contains("ساخت هدف") || s.contains("ثبت عادت") || s.contains("ساخت عادت") ||
+            s.contains("تیک بزن") || s.contains("برنامه روزانه") || s.contains("برنامه امروز") ||
+            s.contains("مرور صبح") || s.contains("مرور شب") || s.contains("مرور هفت")
+    }
+
+    private fun hasGoalCreationCue(s: String, lower: String): Boolean {
+        if (s.contains("فروشگاه") || s.contains("سایت") || s.contains("پروژه")) return false
+        return s.startsWith("هدف") || s.contains("ساخت هدف") || s.contains("هدف جدید") ||
+            s.contains("ثبت هدف") || lower.contains("create goal") ||
+            (s.contains("هدف") && (s.contains("بساز") || s.contains("بذار") || s.contains("اضافه کن") || s.contains("می‌خواهم") || s.contains("میخواهم")))
+    }
+
+    private fun hasHabitCreationCue(s: String, lower: String): Boolean {
+        return s.startsWith("عادت") || s.contains("ساخت عادت") || s.contains("عادت جدید") ||
+            s.contains("ثبت عادت") || lower.contains("create habit") ||
+            (s.contains("عادت") && (s.contains("بساز") || s.contains("بذار") || s.contains("اضافه کن") || s.contains("می‌خواهم") || s.contains("میخواهم")))
+    }
+
+    private fun isDailyPlannerSchedulingRequest(s: String, lower: String): Boolean {
+        if (s.contains("برنامه اجرایی")) return false
+        return s.contains("برنامه روزانه") || s.contains("برنامه امروز") || s.contains("برنامه فردا") ||
+            s.contains("برنامه سبک") || s.contains("زمان‌بندی") || s.contains("بچین") ||
+            lower.contains("schedule") || lower.contains("daily plan") ||
+            (s.contains("برنامه") && !s.contains("تمرین") && !s.contains("ورزش") && !s.contains("غذا") &&
+                !s.contains("فروشگاه") && !s.contains("بدون برنامه"))
     }
 
     private fun normalizeColloquial(text: String): String {
@@ -304,18 +456,46 @@ class IntentDetectionEngine(
             lower.contains("create task")
     }
 
-    private fun hasPlannerActionCue(s: String): Boolean {
+    private fun hasPlannerActionCue(
+        s: String,
+        activeTopic: String = "",
+        recentHistory: List<AssistantMessageEntity> = emptyList()
+    ): Boolean {
+        if (isNonPlannerProjectContext(s, activeTopic, recentHistory)) {
+            return false
+        }
         val lower = s.lowercase()
-        val cues = listOf(
-            "هدف", "کار", "فعالیت", "وظیفه", "عادت", "روتین", "برنامه", "تقسیم", "خرد کن",
-            "خلاصه", "پیشرفت", "گزارش", "عملکرد", "انجام شده", "انجام نشده", "عقب",
-            "باقیمانده", "ناتمام", "زمان‌بندی", "بچین", "ثبت", "اضافه", "بساز", "قرار بده",
-            "ویرایش", "تغییر", "حذف", "پاک کن", "تیک", "تکمیل", "جابجا", "پیشنهاد", "تحلیل",
+        val plannerCues = listOf(
+            "هدف", "کار", "فعالیت", "وظیفه", "عادت", "روتین", "تقسیم", "خرد کن",
+            "پیشرفت", "گزارش", "عملکرد", "انجام شده", "انجام نشده", "کارهای عقب",
+            "باقیمانده", "ناتمام", "زمان‌بندی", "بچین", "ثبت", "اضافه", "قرار بده",
+            "ویرایش", "تغییر ساعت", "حذف", "پاک کن", "تیک", "تکمیل", "جابجا", "پیشنهاد بهبود",
             "مرور", "صبحگاهی", "شبانه", "هفتگی", "بلندمدت", "اولویت", "حافظه", "منتقل",
-            "goal", "task", "habit", "plan", "schedule", "summary", "delete", "remind",
+            "یادآور", "یادآوری", "یادم بنداز", "الارم", "آلارم",
+            "برنامه روزانه", "برنامه امروز", "برنامه فردا", "برنامه سبک", "این هفته",
+            "goal", "task", "habit", "schedule", "delete", "remind", "reminder", "daily plan", "weekly plan",
             "add ", "move ", "mark ", "completed", "unfinished", "priority", "morning",
-            "evening", "weekly", "long term", "delayed", "memory", "remember"
+            "evening", "weekly", "long term", "delayed", "memory", "remember", "reschedule"
         )
-        return cues.any { lower.contains(it) }
+        if (plannerCues.any { lower.contains(it) }) return true
+
+        // Context-aware check for bare "تحلیل", "خلاصه", "برنامه", "عقب"
+        if (isPlannerSummaryOrAnalysisRequest(s)) return true
+        if (s.contains("برنامه") && !s.contains("برنامه اجرایی") && !s.contains("فروشگاه") &&
+            !s.contains("بدون برنامه") && !s.contains("تمرین") && !s.contains("ورزش") && !s.contains("غذا")) {
+            return true
+        }
+        if (s.contains("عقب") && (s.contains("هدف") || s.contains("کار") || s.contains("برنامه"))) return true
+        return false
+    }
+
+    private fun isPureReminderCreationRequest(s: String, lower: String): Boolean {
+        val mentionsReminder = s.contains("یادآور") || s.contains("یادم بنداز") || s.contains("یادآوری کن") ||
+            lower.contains("remind me") || lower.contains("set reminder") || lower.contains("create reminder")
+        if (!mentionsReminder) return false
+        val mentionsTaskOrGoal = s.contains("کار") || s.contains("فعالیت") || s.contains("وظیفه") ||
+            s.contains("هدف") || s.contains("عادت") || s.contains("برنامه") ||
+            lower.contains("task") || lower.contains("activity")
+        return !mentionsTaskOrGoal
     }
 }

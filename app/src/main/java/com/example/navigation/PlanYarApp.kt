@@ -49,6 +49,7 @@ import com.example.components.ReviewDialog
 import com.example.features.activities.ActivitiesScreen
 import com.example.features.activities.ActivityFormScreen
 import com.example.features.assistant.AssistantScreen
+import com.example.features.assistant.OfflineAiSetupScreen
 import com.example.features.drawer.AboutAndGuideScreen
 import com.example.features.drawer.CategoriesScreen
 import com.example.features.drawer.SettingsScreen
@@ -131,6 +132,9 @@ fun PlanYarApp(
 
     val showReview by viewModel.showReviewDialog.collectAsStateWithLifecycle()
     val assistantState by viewModel.assistantUiState.collectAsStateWithLifecycle()
+    val modelDownloadState by viewModel.modelDownloadState.collectAsStateWithLifecycle()
+    val isTestingLocalModel by viewModel.isTestingLocalModel.collectAsStateWithLifecycle()
+    val localModelTestResult by viewModel.localModelTestResult.collectAsStateWithLifecycle()
 
     if (state.isLoading) {
         Box(modifier = Modifier.fillMaxSize().background(DarkBackground))
@@ -173,6 +177,10 @@ fun PlanYarApp(
                                 scope.launch { drawerState.close() }
                                 isAssistantExpanded = false
                                 showAssistantSheet = true
+                            },
+                            onOpenOfflineAiSetup = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate(Routes.OFFLINE_AI_SETUP)
                             },
                             onOpenStats = {
                                 scope.launch { drawerState.close() }
@@ -487,6 +495,25 @@ fun PlanYarApp(
                     onSubmitMorningReview = { mins, en, obs, note -> viewModel.submitMorningCheckpoint(mins, en, obs, note) },
                     onSubmitEveningReview = { en, obs, note -> viewModel.submitEveningReview(en, obs, note) },
                     onGenerateWeeklyReview = { viewModel.generateWeeklyReview() },
+                    streamingText = assistantState.streamingText,
+                    onCancelGeneration = { viewModel.cancelAssistantGeneration() },
+                    onOpenOfflineAiSetup = { navController.navigate(Routes.OFFLINE_AI_SETUP) },
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(Routes.OFFLINE_AI_SETUP) {
+                OfflineAiSetupScreen(
+                    snapshot = modelDownloadState,
+                    isTestingModel = isTestingLocalModel,
+                    testResult = localModelTestResult,
+                    onRefreshState = { viewModel.refreshOfflineModelState() },
+                    onStartOrResumeDownload = { token -> viewModel.startModelDownload(optionalToken = token) },
+                    onPauseDownload = { viewModel.pauseModelDownload() },
+                    onCancelDownload = { viewModel.cancelModelDownload() },
+                    onPrepareEngine = { viewModel.prepareLocalModel() },
+                    onDeleteModel = { viewModel.deleteDownloadedModel() },
+                    onRunLocalTest = { prompt -> viewModel.testLocalModelInference(prompt) },
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -511,6 +538,31 @@ fun PlanYarApp(
             composable(Routes.SETTINGS) {
                 SettingsScreen(
                     preferences = state.preferences,
+                    runtimeSessionToken = state.runtimeSessionToken,
+                    apiTestResult = state.apiTestResult,
+                    isTestingApi = state.isTestingApi,
+                    onSaveAiConfiguration = { providerId, modelName, fallbackId, fallbackModel, backendUrl, openAiUrl, token ->
+                        viewModel.saveAiConfiguration(
+                            providerId = providerId,
+                            modelName = modelName,
+                            fallbackProviderId = fallbackId,
+                            fallbackModelName = fallbackModel,
+                            backendProxyUrl = backendUrl,
+                            openAiCompatBaseUrl = openAiUrl,
+                            runtimeSessionToken = token
+                        )
+                    },
+                    onTestAiConnection = { providerId, modelName, backendUrl, openAiUrl, token ->
+                        viewModel.testAiConnection(
+                            providerId = providerId,
+                            modelName = modelName,
+                            backendProxyUrl = backendUrl,
+                            openAiCompatBaseUrl = openAiUrl,
+                            runtimeSessionToken = token
+                        )
+                    },
+                    modelDownloadSnapshot = modelDownloadState,
+                    onOpenOfflineAiSetup = { navController.navigate(Routes.OFFLINE_AI_SETUP) },
                     onSetNotifications = { viewModel.setNotificationsEnabled(it) },
                     onSetDailySummary = { en, h, m -> viewModel.setDailySummaryReminder(en, h, m) },
                     onSetPersianDigits = { viewModel.setUsePersianDigits(it) },
@@ -642,6 +694,13 @@ fun PlanYarApp(
                         onSubmitMorningReview = { mins, en, obs, note -> viewModel.submitMorningCheckpoint(mins, en, obs, note) },
                         onSubmitEveningReview = { en, obs, note -> viewModel.submitEveningReview(en, obs, note) },
                         onGenerateWeeklyReview = { viewModel.generateWeeklyReview() },
+                        streamingText = assistantState.streamingText,
+                        onCancelGeneration = { viewModel.cancelAssistantGeneration() },
+                        onOpenOfflineAiSetup = {
+                            isAssistantExpanded = false
+                            showAssistantSheet = false
+                            navController.navigate(Routes.OFFLINE_AI_SETUP)
+                        },
                         onBack = {
                             if (isAssistantExpanded) {
                                 isAssistantExpanded = false
