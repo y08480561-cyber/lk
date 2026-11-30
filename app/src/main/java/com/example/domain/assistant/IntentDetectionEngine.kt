@@ -95,8 +95,9 @@ class IntentDetectionEngine(
             )
         }
 
-        if (!allowRemoteModel || !aiProvider.isConfigured) {
-            return detectLocal(trimmed, normalized, lastAssistantText, lang, recentHistory, activeTopic)
+        val localCandidate = detectLocal(trimmed, normalized, lastAssistantText, lang, recentHistory, activeTopic)
+        if (!allowRemoteModel || !aiProvider.isConfigured || aiProvider is LocalLiteRtAiProvider) {
+            return localCandidate
         }
 
         val todayJalali = JalaliCalendar.formatEpochDayWithWeekday(JalaliCalendar.todayEpochDay())

@@ -12,9 +12,17 @@ class ResponseGenerator(
     private val aiEngine: AIEngine? = null
 ) {
 
+    private fun isEmptyCalendarScheduleProposal(tool: ToolExecutionResult?): Boolean {
+        return tool != null &&
+            tool.actionTag == "SCHEDULE" &&
+            tool.pendingConfirmationType == null &&
+            tool.summaryText.startsWith("برای این روز هنوز کاری ثبت نشده است")
+    }
+
     fun canStream(prompt: AssistantPromptInput, isServiceAvailable: Boolean): Boolean {
+        val allowsGeneration = prompt.toolResult == null || isEmptyCalendarScheduleProposal(prompt.toolResult)
         return isServiceAvailable &&
-            prompt.toolResult == null &&
+            allowsGeneration &&
             aiProvider is LocalLiteRtAiProvider &&
             aiProvider.isConfigured
     }
@@ -23,8 +31,8 @@ class ResponseGenerator(
         val localProvider = aiProvider as? LocalLiteRtAiProvider ?: return emptyFlow()
         if (!localProvider.isConfigured) return emptyFlow()
         val displayName = resolveDisplayName(prompt.context.userName)
-        val fullPrompt = promptManager.buildConversationPrompt(prompt, displayName)
-        return localProvider.generateReplyStream(fullPrompt)
+        val liteRtRequest = promptManager.buildLiteRtRequest(prompt, displayName)
+        return localProvider.generateReplyStream(liteRtRequest)
     }
 
     suspend fun generate(
@@ -72,13 +80,49 @@ class ResponseGenerator(
             )
         }
 
-        val fullPrompt = promptManager.buildConversationPrompt(prompt, displayName)
+        // When backed by on-device Gemma 3 1B IT and a verified deterministic tool already ran
+        // (e.g., Reminder CRUD / Task CRUD / DB Plan with confirmation), return the verified tool
+        // summary directly with personality styling so 1B never alters IDs, dates, or times.
+        if (aiProvider is LocalLiteRtAiProvider &&
+            tool != null &&
+            tool.summaryText.isNotBlank() &&
+            !isEmptyCalendarScheduleProposal(tool)
+        ) {
+            val styled = applyDeterministicPersonalityTone(
+                coreSummary = tool.summaryText,
+                personality = prompt.personality,
+                hasPendingConfirmation = tool.pendingConfirmationType != null
+            )
+            return ResponseGenerationOutcome(
+                text = styled,
+                isRemoteSuccess = false,
+                isError = false
+            )
+        }
+
+        val fullPrompt = if (aiProvider is LocalLiteRtAiProvider) null else {
+            promptManager.buildConversationPrompt(prompt, displayName)
+        }
+        val liteRtRequest = if (aiProvider is LocalLiteRtAiProvider) {
+            promptManager.buildLiteRtRequest(prompt, displayName)
+        } else null
 
         try {
-            val result = if (aiEngine != null) {
-                aiEngine.generateReply(fullPrompt)
+            val result = if (aiProvider is LocalLiteRtAiProvider && liteRtRequest != null) {
+                if (aiEngine != null) {
+                    aiEngine.generateReply(liteRtRequest)
+                } else {
+                    when (val rawResult = aiProvider.generateReplyDetailed(liteRtRequest)) {
+                        is AiInferenceResult.Success -> AiExecutionResult.Success(rawResult.text)
+                        else -> AiExecutionResult.Failure(
+                            errorHandler.mapInferenceResult(rawResult, aiProvider.providerName)
+                        )
+                    }
+                }
+            } else if (aiEngine != null) {
+                aiEngine.generateReply(fullPrompt!!)
             } else {
-                when (val rawResult = aiProvider.generateReplyDetailed(fullPrompt)) {
+                when (val rawResult = aiProvider.generateReplyDetailed(fullPrompt!!)) {
                     is AiInferenceResult.Success -> AiExecutionResult.Success(rawResult.text)
                     else -> AiExecutionResult.Failure(
                         errorHandler.mapInferenceResult(rawResult, aiProvider.providerName)
@@ -183,7 +227,7 @@ class ResponseGenerator(
     }
 
     fun validate(rawAnswer: String, prompt: AssistantPromptInput): String {
-        var cleaned = rawAnswer.trim()
+        var cleaned = LocalOutputQualityGuard.sanitizeModelOutput(rawAnswer)
         if (cleaned.startsWith("```") && cleaned.endsWith("```")) {
             cleaned = cleaned
                 .removePrefix("```markdown")
@@ -192,10 +236,7 @@ class ResponseGenerator(
                 .removeSuffix("```")
                 .trim()
         }
-        cleaned = cleaned
-            .removePrefix("دستیار:")
-            .removePrefix("Assistant:")
-            .trim()
+        cleaned = LocalOutputQualityGuard.sanitizeModelOutput(cleaned)
 
         val tool = prompt.toolResult
         if (tool != null && !tool.executed && cleaned.contains("با موفقیت ثبت شد")) {
@@ -203,6 +244,15 @@ class ResponseGenerator(
         }
         if (tool?.pendingConfirmationType != null) {
             return tool.summaryText
+        }
+
+        val repAnalysis = LocalOutputQualityGuard.detectAbnormalRepetition(cleaned)
+        if (repAnalysis.isAbnormal) {
+            val prefix = LocalOutputQualityGuard.extractCoherentPrefixOrNull(
+                cleaned,
+                repAnalysis.loopStartCharIndex
+            )
+            cleaned = prefix ?: return ""
         }
 
         // Prevent exact verbatim repetition of immediately preceding assistant reply

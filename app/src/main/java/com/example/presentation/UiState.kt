@@ -71,7 +71,8 @@ data class LocalModelTestResult(
     val prompt: String,
     val responseText: String,
     val latencyMs: Long,
-    val backendUsed: String
+    val backendUsed: String,
+    val diagnosticSummary: String = ""
 )
 
 sealed interface ActionFeedback {

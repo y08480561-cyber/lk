@@ -43,17 +43,7 @@ class AIEngine(
         }
 
         return try {
-            when (val result = aiProvider.generateReplyDetailed(fullPrompt)) {
-                is AiInferenceResult.Success -> {
-                    availabilityManager.reportInferenceSuccess()
-                    AiExecutionResult.Success(result.text)
-                }
-                else -> {
-                    val info = errorHandler.mapInferenceResult(result, aiProvider.providerName)
-                    availabilityManager.reportInferenceFailure(info)
-                    AiExecutionResult.Failure(info)
-                }
-            }
+            handleProviderResult(aiProvider.generateReplyDetailed(fullPrompt))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -61,6 +51,40 @@ class AIEngine(
             val info = errorHandler.mapException(e)
             availabilityManager.reportInferenceFailure(info)
             AiExecutionResult.Failure(info)
+        }
+    }
+
+    suspend fun generateReply(request: LiteRtPromptRequest): AiExecutionResult {
+        val localProvider = aiProvider as? LocalLiteRtAiProvider
+            ?: return generateReply(request.currentUserMessage)
+        val snapshot = availabilityManager.currentSnapshot()
+        if (!snapshot.isAvailable) {
+            return AiExecutionResult.Failure(errorHandler.mapUnavailable(snapshot))
+        }
+
+        return try {
+            handleProviderResult(localProvider.generateReplyDetailed(request))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "AIEngine failure: ${SecretRedactor.redact(e.message)}")
+            val info = errorHandler.mapException(e)
+            availabilityManager.reportInferenceFailure(info)
+            AiExecutionResult.Failure(info)
+        }
+    }
+
+    private fun handleProviderResult(result: AiInferenceResult): AiExecutionResult {
+        return when (result) {
+            is AiInferenceResult.Success -> {
+                availabilityManager.reportInferenceSuccess()
+                AiExecutionResult.Success(result.text)
+            }
+            else -> {
+                val info = errorHandler.mapInferenceResult(result, aiProvider.providerName)
+                availabilityManager.reportInferenceFailure(info)
+                AiExecutionResult.Failure(info)
+            }
         }
     }
 }

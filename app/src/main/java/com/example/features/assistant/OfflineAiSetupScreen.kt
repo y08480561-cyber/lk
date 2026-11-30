@@ -626,6 +626,14 @@ fun OfflineAiSetupScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = TextPrimary
                                     )
+                                    if (com.example.BuildConfig.DEBUG && testResult.diagnosticSummary.isNotBlank()) {
+                                        Text(
+                                            text = testResult.diagnosticSummary,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary,
+                                            modifier = Modifier.testTag("offline_ai_test_diagnostic")
+                                        )
+                                    }
                                 }
                             }
                         }

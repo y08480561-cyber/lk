@@ -101,7 +101,10 @@ class ConversationEngine(
             responseGenerator.generateStream(prompt).collect { chunk ->
                 if (chunk.isNotEmpty()) {
                     acc.append(chunk)
-                    onStreamingChunk(acc.toString())
+                    val displayStream = acc.toString().trimStart()
+                    if (displayStream.isNotEmpty()) {
+                        onStreamingChunk(displayStream)
+                    }
                 }
             }
             val streamedRaw = acc.toString().trim()
@@ -119,8 +122,41 @@ class ConversationEngine(
                     val validated = responseGenerator.validate(streamedRaw, prompt)
                     if (validated.isNotBlank()) {
                         outcome = ResponseGenerationOutcome(text = validated, isRemoteSuccess = true)
+                    } else {
+                        outcome = ResponseGenerationOutcome(
+                            text = if (intent.detectedLanguage == "en") {
+                                "The local model produced a repetitive response and was stopped. Please ask more concisely."
+                            } else {
+                                "مدل محلی دچار تکرار غیرعادی خروجی شد و متوقف گردید. لطفاً پرسش را کوتاه‌تر یا دقیق‌تر بپرسید."
+                            },
+                            isRemoteSuccess = false,
+                            isError = true,
+                            errorReason = GenerationStopReason.REPETITION_GUARD.name
+                        )
                     }
                 }
+            } else {
+                val diag = localLLMEngine?.lastDiagnostic?.value
+                val errText = when (diag?.stopReason) {
+                    GenerationStopReason.REPETITION_GUARD ->
+                        if (intent.detectedLanguage == "en") {
+                            "The local model produced a repetitive response and was stopped."
+                        } else {
+                            "مدل محلی دچار تکرار غیرعادی خروجی شد و متوقف گردید. لطفاً دوباره امتحان کنید."
+                        }
+                    else ->
+                        if (intent.detectedLanguage == "en") {
+                            "No valid output was produced by the local model."
+                        } else {
+                            "مدل آفلاین خروجی معتبری تولید نکرد. لطفاً دوباره امتحان کنید."
+                        }
+                }
+                outcome = ResponseGenerationOutcome(
+                    text = errText,
+                    isRemoteSuccess = false,
+                    isError = true,
+                    errorReason = diag?.stopReason?.name ?: GenerationStopReason.EMPTY_OUTPUT.name
+                )
             }
         }
 
@@ -396,10 +432,11 @@ class ConversationEngine(
 
         val titleFromParam = params?.optString("title", "")?.trim()?.takeIf { it.isNotBlank() }
         val cleanedTitle = titleFromParam ?: norm
+            .replace(Regex("(?<![\\p{L}\\p{N}])برای\\s+(?=فردا|امروز|پس‌فردا|پس فردا|ساعت|at\\b|tomorrow|today)"), " ")
             .replace(Regex("(?:ساعت|at)\\s*\\d{1,2}(?:[:.]\\d{1,2})?"), " ")
             .replace(Regex("\\d{1,2}:\\d{1,2}"), " ")
             .replace(Regex("(?<![\\p{L}\\p{N}])(فردا|امروز|پس‌فردا|پس فردا|صبح|عصر|شب|هر روز|روزانه)(?![\\p{L}\\p{N}])"), " ")
-            .replace(Regex("(?<![\\p{L}\\p{N}])(یادآور|یادآوری|یادم بنداز|بذار|بگذار|ثبت کن|تنظیم کن|برام|برای من|تغییر بده|ویرایش کن|رو|را|کن|به)(?![\\p{L}\\p{N}])"), " ")
+            .replace(Regex("(?<![\\p{L}\\p{N}])(یادآور|یادآوری|یادم بنداز|بذار|بگذار|ثبت کن|تنظیم کن|برام|برای من|تغییر بده|ویرایش کن|لطفاً|لطفا|رو|را|کن|به)(?![\\p{L}\\p{N}])"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
             .takeIf { it.isNotBlank() }

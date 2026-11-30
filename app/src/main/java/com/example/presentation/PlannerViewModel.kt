@@ -1320,6 +1320,7 @@ class PlannerViewModel(
                 }
                 val res = engine.generateDetailed(cleanPrompt)
                 val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                val diagSummary = engine.lastDiagnostic.value?.toCompactReport().orEmpty()
                 when (res) {
                     is AiInferenceResult.Success -> {
                         _localModelTestResult.value = LocalModelTestResult(
@@ -1327,7 +1328,8 @@ class PlannerViewModel(
                             prompt = cleanPrompt,
                             responseText = res.text,
                             latencyMs = latency,
-                            backendUsed = engine.activeBackendLabel
+                            backendUsed = engine.activeBackendLabel,
+                            diagnosticSummary = diagSummary
                         )
                     }
                     is AiInferenceResult.NotConfigured -> {
@@ -1336,7 +1338,8 @@ class PlannerViewModel(
                             prompt = cleanPrompt,
                             responseText = "مدل آفلاین هنوز دانلود یا بارگذاری نشده است.",
                             latencyMs = latency,
-                            backendUsed = engine.activeBackendLabel
+                            backendUsed = engine.activeBackendLabel,
+                            diagnosticSummary = diagSummary
                         )
                     }
                     is AiInferenceResult.EmptyResponse -> {
@@ -1345,7 +1348,8 @@ class PlannerViewModel(
                             prompt = cleanPrompt,
                             responseText = "پاسخ خالی از موتور محلی دریافت شد.",
                             latencyMs = latency,
-                            backendUsed = engine.activeBackendLabel
+                            backendUsed = engine.activeBackendLabel,
+                            diagnosticSummary = diagSummary
                         )
                     }
                     is AiInferenceResult.Failure -> {
@@ -1354,7 +1358,8 @@ class PlannerViewModel(
                             prompt = cleanPrompt,
                             responseText = res.message ?: "خطای استنتاج آفلاین",
                             latencyMs = latency,
-                            backendUsed = engine.activeBackendLabel
+                            backendUsed = engine.activeBackendLabel,
+                            diagnosticSummary = diagSummary
                         )
                     }
                     else -> {
@@ -1363,7 +1368,8 @@ class PlannerViewModel(
                             prompt = cleanPrompt,
                             responseText = "خطای غیرمنتظره در اجرای آزمایشی مدل.",
                             latencyMs = latency,
-                            backendUsed = engine.activeBackendLabel
+                            backendUsed = engine.activeBackendLabel,
+                            diagnosticSummary = diagSummary
                         )
                     }
                 }

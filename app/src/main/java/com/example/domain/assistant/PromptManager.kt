@@ -1,10 +1,264 @@
 package com.example.domain.assistant
 
+import com.example.data.preferences.AssistantPersonality
+
+data class LiteRtTurn(
+    val isFromUser: Boolean,
+    val text: String
+)
+
+data class LiteRtPromptRequest(
+    val systemInstruction: String,
+    val historyTurns: List<LiteRtTurn>,
+    val currentUserMessage: String,
+    val sessionType: String,
+    val estimatedTotalChars: Int
+)
+
 /**
  * Dedicated PromptManager responsible for assembling structured, role-anchored,
- * memory-aware prompts for the AI engine.
+ * memory-aware prompts for both local LiteRT-LM (Gemma 3 1B IT) and HTTP providers.
  */
 class PromptManager {
+
+    companion object {
+        const val DEFAULT_MAX_HISTORY_TURNS = 6
+        const val DEFAULT_MAX_HISTORY_CHARS = 900
+        private const val MAX_TURN_SNIPPET_CHARS = 240
+    }
+
+    /**
+     * Builds a lean, role-separated conversation payload specifically tuned for small on-device
+     * models like Gemma 3 1B IT running on LiteRT-LM (uses native systemInstruction + Message roles
+     * without manual control tags, empty DB noise, or duplicate history injection).
+     */
+    fun buildLiteRtRequest(
+        prompt: AssistantPromptInput,
+        displayName: String?,
+        maxHistoryTurns: Int = DEFAULT_MAX_HISTORY_TURNS,
+        maxHistoryChars: Int = DEFAULT_MAX_HISTORY_CHARS
+    ): LiteRtPromptRequest {
+        val context = prompt.context
+        val effectiveUserName = context.conversationFacts["user_name"] ?: displayName
+        val userRole = context.conversationFacts["user_role"]
+        val cleanQuestion = prompt.question.trim()
+        val isEnglish = prompt.detectedLanguage == "en"
+
+        val personalityGuidance = when {
+            isEnglish -> prompt.personality.toneInstruction
+            else -> when (prompt.personality) {
+                AssistantPersonality.MOTIVATIONAL -> "لحن تو گرم، امیدوارکننده و انگیزشی اما واقعی و مختصر است."
+                AssistantPersonality.POETIC -> "لحن تو لطیف و الهام‌بخش اما کاملاً روشن، دقیق و قابل‌فهم است."
+                AssistantPersonality.HUMOROUS -> "لحن تو صمیمی و با طنز بسیار ملایم و به‌جا است؛ از شلوغ‌کاری بپرهیز."
+                AssistantPersonality.CONCISE -> "لحن تو کاملاً کوتاه، مستقیم، دقیق و بدون حاشیه است."
+                AssistantPersonality.BOLD -> "لحن تو قاطع، صریح و متمرکز بر عمل است."
+            }
+        }
+
+        val systemLines = mutableListOf<String>()
+        if (isEnglish) {
+            systemLines += "You are TAK1 AI (همراه تک1), an offline on-device smart assistant running locally on the user's phone."
+            systemLines += "Reply in natural, clear, non-repetitive English. $personalityGuidance"
+            systemLines += "Rules: Answer directly and accurately; give step-by-step lists only for multi-step plans; ask one concise clarifying question if critical details are missing; never invent facts or database entries."
+        } else {
+            systemLines += "تو «همراه تک1» (TAK1 AI)، دستیار هوشمند فارسی‌زبان و کاملاً آفلاین هستی."
+            systemLines += "به فارسی کاملاً طبیعی، روان، دقیق و غیرتکراری پاسخ بده. $personalityGuidance"
+            systemLines += "اصول پاسخ‌گویی: مستقیم و کاربردی جواب بده؛ از عبارت‌های کلیشه‌ای، کتابیِ خشک و تکرار یک جمله بپرهیز؛ برای کارهای پیچیده یا برنامه‌ریزی گام‌به‌گام بنویس؛ اگر اطلاعات کافی نیست فقط یک سؤال کوتاه بپرس؛ هیچ داده، ساعت یا تاریخ جعلی نساز."
+        }
+
+        if (!effectiveUserName.isNullOrBlank()) {
+            systemLines += if (isEnglish) "User name: $effectiveUserName" else "نام کاربر: $effectiveUserName"
+        }
+        if (!userRole.isNullOrBlank()) {
+            systemLines += if (isEnglish) "User role: $userRole" else "حرفه کاربر: $userRole"
+        }
+        if (context.activeTopic.isNotBlank() && isLikelyContextualFollowUp(cleanQuestion)) {
+            systemLines += if (isEnglish) {
+                "Active conversation topic: ${context.activeTopic}"
+            } else {
+                "موضوع فعال این گفتگو: ${context.activeTopic}"
+            }
+        }
+        if (context.consentedMemories.isNotEmpty()) {
+            val topMemories = context.consentedMemories.takeLast(4).joinToString("؛ ") { it.content.take(80) }
+            systemLines += if (isEnglish) {
+                "Saved user preferences: $topMemories"
+            } else {
+                "ترجیحات ثبت‌شده کاربر: $topMemories"
+            }
+        }
+
+        val includePlannerSnapshot = prompt.toolResult != null || isPlannerRelatedQuestion(cleanQuestion)
+        if (includePlannerSnapshot) {
+            val compactDb = buildCompactPlannerContext(context.appSnapshotSummary)
+            if (compactDb.isNotBlank()) {
+                systemLines += if (isEnglish) {
+                    "Today: ${context.todayJalali}\n$compactDb"
+                } else {
+                    "تاریخ امروز: ${context.todayJalali}\n$compactDb"
+                }
+            } else if (!isEnglish) {
+                systemLines += "تاریخ امروز: ${context.todayJalali}"
+            }
+        }
+
+        val historyTurns = selectBudgetedHistoryTurns(
+            recentMessages = context.recentConversation,
+            currentQuestion = cleanQuestion,
+            maxTurns = maxHistoryTurns,
+            maxTotalChars = maxHistoryChars
+        )
+
+        if (context.conversationSummary.isNotBlank() && context.recentConversation.size >= 6) {
+            val conciseSummary = context.conversationSummary
+                .lineSequence()
+                .filter { it.isNotBlank() }
+                .take(2)
+                .joinToString(" | ")
+                .take(220)
+            if (conciseSummary.isNotBlank()) {
+                systemLines += if (isEnglish) {
+                    "Earlier summary: $conciseSummary"
+                } else {
+                    "خلاصه بخش قبلی گفتگو: $conciseSummary"
+                }
+            }
+        }
+
+        val currentUserMessage = when {
+            prompt.toolResult?.actionTag == "SCHEDULE" && prompt.toolResult.pendingConfirmationType == null -> {
+                if (isEnglish) {
+                    "Note: The user currently has no saved calendar tasks for that day. Propose a realistic schedule starting at their requested time and ask if they want to save tasks.\nUser request: $cleanQuestion"
+                } else {
+                    "نکته واقعی تقویم: برای آن روز هنوز کاری در تقویم کاربر ثبت نشده است. بر اساس درخواست کاربر یک برنامه پیشنهادی منظم و مرحله‌به‌مرحله ارائه بده و در پایان یادآوری کن اگر مایل باشد می‌تواند کارها یا یادآورها را ثبت کند.\nدرخواست کاربر: $cleanQuestion"
+                }
+            }
+            prompt.toolResult != null && prompt.toolResult.summaryText.isNotBlank() -> {
+                if (isEnglish) {
+                    "Verified tool result (executed=${prompt.toolResult.executed}): ${prompt.toolResult.summaryText}\nUser message: $cleanQuestion"
+                } else {
+                    "گزارش واقعی سیستم (executed=${prompt.toolResult.executed}): ${prompt.toolResult.summaryText}\nدرخواست کاربر: $cleanQuestion"
+                }
+            }
+            else -> cleanQuestion
+        }
+
+        val systemInstruction = systemLines.joinToString("\n")
+        val sessionType = if (historyTurns.isEmpty()) {
+            "single-turn"
+        } else {
+            "multi-turn (${historyTurns.size} turns)"
+        }
+        val estimatedTotalChars = systemInstruction.length +
+            historyTurns.sumOf { it.text.length } +
+            currentUserMessage.length
+
+        return LiteRtPromptRequest(
+            systemInstruction = systemInstruction,
+            historyTurns = historyTurns,
+            currentUserMessage = currentUserMessage,
+            sessionType = sessionType,
+            estimatedTotalChars = estimatedTotalChars
+        )
+    }
+
+    private fun selectBudgetedHistoryTurns(
+        recentMessages: List<com.example.data.local.entity.AssistantMessageEntity>,
+        currentQuestion: String,
+        maxTurns: Int,
+        maxTotalChars: Int
+    ): List<LiteRtTurn> {
+        val candidates = recentMessages
+            .filter { !it.isError && it.text.isNotBlank() }
+            .let { list ->
+                if (list.lastOrNull()?.let { it.isFromUser && it.text.trim() == currentQuestion } == true) {
+                    list.dropLast(1)
+                } else {
+                    list
+                }
+            }
+
+        if (candidates.isEmpty()) return emptyList()
+
+        // Walk backward to select the freshest turns within char & count budget
+        val selectedReversed = mutableListOf<LiteRtTurn>()
+        var charCount = 0
+        for (msg in candidates.asReversed()) {
+            if (selectedReversed.size >= maxTurns) break
+            val snippet = msg.text.replace(Regex("\\s+"), " ").trim().take(MAX_TURN_SNIPPET_CHARS)
+            if (snippet.isBlank()) continue
+            val lastAdded = selectedReversed.lastOrNull()
+            if (lastAdded != null && lastAdded.isFromUser == msg.isFromUser && lastAdded.text == snippet) {
+                continue
+            }
+            if (charCount + snippet.length > maxTotalChars && selectedReversed.isNotEmpty()) {
+                break
+            }
+            selectedReversed.add(LiteRtTurn(isFromUser = msg.isFromUser, text = snippet))
+            charCount += snippet.length
+        }
+
+        val chronological = selectedReversed.asReversed().toMutableList()
+        // Enforce valid alternating USER -> MODEL... -> MODEL history before sending the new USER message
+        while (chronological.isNotEmpty() && !chronological.first().isFromUser) {
+            chronological.removeAt(0)
+        }
+        while (chronological.isNotEmpty() && chronological.last().isFromUser) {
+            chronological.removeAt(chronological.lastIndex)
+        }
+
+        val normalized = mutableListOf<LiteRtTurn>()
+        for (turn in chronological) {
+            val prev = normalized.lastOrNull()
+            if (prev != null && prev.isFromUser == turn.isFromUser) {
+                normalized[normalized.lastIndex] = prev.copy(
+                    text = "${prev.text}\n${turn.text}".take(MAX_TURN_SNIPPET_CHARS)
+                )
+            } else {
+                normalized.add(turn)
+            }
+        }
+        return normalized
+    }
+
+    private fun buildCompactPlannerContext(snapshot: String): String {
+        val emptyMarkers = setOf(
+            "هیچ هدفی ثبت نشده است.",
+            "کار عقب‌افتاده‌ای وجود ندارد.",
+            "برای امروز کاری ثبت نشده است.",
+            "در ۷ روز آینده کار برنامه‌ریزی‌شده‌ای نیست.",
+            "هیچ عادتی ثبت نشده است.",
+            "روتینی ثبت نشده است.",
+            "حافظه بلندمدت کاربر خالی است.",
+            "هنوز مرور روزانه‌ای ثبت نشده است."
+        )
+        return snapshot.lineSequence()
+            .map { it.trim() }
+            .filter { line ->
+                line.startsWith("- ") && line !in emptyMarkers
+            }
+            .take(8)
+            .joinToString("\n")
+    }
+
+    private fun isLikelyContextualFollowUp(question: String): Boolean {
+        val lower = question.lowercase()
+        if (question.length <= 36) return true
+        return listOf(
+            " آن", " این", " همین", " اون", "درباره‌اش", "دربارش", "هزینه", "امکانات",
+            "ادامه", "مراحل", "چیکار کنم", "چطور", "that", "this", "more"
+        ).any { lower.contains(it) }
+    }
+
+    private fun isPlannerRelatedQuestion(question: String): Boolean {
+        val lower = question.lowercase()
+        val keywords = listOf(
+            "هدف", "کار", "فعالیت", "وظیفه", "عادت", "روتین", "برنامه",
+            "امروز", "فردا", "هفته", "مرور", "پیشرفت", "یادآور",
+            "goal", "task", "habit", "routine", "plan", "schedule", "today", "tomorrow", "reminder"
+        )
+        return keywords.any { lower.contains(it) }
+    }
 
     fun buildConversationPrompt(
         prompt: AssistantPromptInput,
@@ -102,3 +356,4 @@ class PromptManager {
         """.trimIndent()
     }
 }
+
