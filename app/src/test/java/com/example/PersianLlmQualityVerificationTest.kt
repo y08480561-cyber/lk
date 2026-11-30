@@ -432,4 +432,32 @@ class PersianLlmQualityVerificationTest {
         assertTrue(report.contains("stop=COMPLETED"))
         assertFalse(report.contains("hf_secretToken1234567890"))
     }
+
+    @Test
+    fun masterConversationalIntelligence_promptsAreCleanAndRoleAware() = runTest {
+        val memoryManager = MemoryManager(repository)
+        val convMemory = ConversationMemory(historyRepository)
+        val contextManager = ContextManager(repository, memoryManager, convMemory)
+        val sessionId = memoryManager.getOrCreateDefaultSession()
+
+        val testPrompts = listOf("سلام", "یا حیدر", "تو کی هستی؟", "چرا آسمان آبی است؟", "حس خوبی ندارم.")
+        testPrompts.forEach { q ->
+            val memCtx = contextManager.buildContext(q, userName = null, sessionId = sessionId)
+            val request = promptManager.buildLiteRtRequest(
+                prompt = AssistantPromptInput(
+                    question = q,
+                    context = memCtx,
+                    toolResult = null,
+                    instructions = "",
+                    detectedLanguage = "fa",
+                    personality = AssistantPersonality.MOTIVATIONAL
+                ),
+                displayName = null
+            )
+            assertNotNull(request.systemInstruction)
+            assertTrue(request.systemInstruction.contains("TAK1 AI"))
+            assertFalse(request.systemInstruction.contains("میخواهم از شما بپرسم تا مطمئن باشم"))
+            assertEquals(q, request.currentUserMessage)
+        }
+    }
 }

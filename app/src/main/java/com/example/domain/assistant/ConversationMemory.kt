@@ -245,20 +245,22 @@ class ConversationMemory(
 
     internal fun resolveNextActiveTopic(currentActiveTopic: String, userMessage: String): String {
         val cleaned = userMessage.replace("\n", " ").trim()
-        if (cleaned.length < 8) return currentActiveTopic
+        if (cleaned.isBlank()) return currentActiveTopic
 
-        val lower = cleaned.lowercase()
-        val isGreetingOnly = lower in setOf(
-            "سلام", "سلام خوبی", "درود", "مرسی", "ممنون", "تشکر", "باشه", "اوکی", "بله", "خیر", "نه", "لغو"
+        val lower = cleaned.lowercase().trimEnd('؟', '?', '!', '.')
+        val isGreetingOrAmbiguous = lower in setOf(
+            "سلام", "سلام خوبی", "درود", "چخبر", "چه خبر", "خوبی", "مرسی", "ممنون",
+            "متشکرم", "تشکر", "یا حیدر", "یا علی", "باشه", "اوکی", "بله", "خیر", "نه", "لغو",
+            "چی", "من", "بپرس", "80", "hi", "hello", "hey"
         )
-        if (isGreetingOnly) return currentActiveTopic
+        if (isGreetingOrAmbiguous) return currentActiveTopic
 
         val isMetaMemoryQuestion = cleaned.length < 28 &&
             (cleaned.contains("چی بود") || cleaned.contains("یادت"))
         if (isMetaMemoryQuestion) return currentActiveTopic
 
         if (currentActiveTopic.isBlank()) {
-            return cleaned.take(80)
+            return if (cleaned.length >= 6) cleaned.take(80) else currentActiveTopic
         }
 
         val explicitTopicShift = listOf(
@@ -275,6 +277,7 @@ class ConversationMemory(
             "درباره‌اش", "دربارش", "موردش", "هزینه‌اش", "هزینه اش", "امکاناتش",
             "مراحلش", "ادامه", "بیشتر توضیح", "توضیح بده", "چند تا", "چیکار کنم",
             "نیاز دارم", "لازمه", "لازم دارم", "چه امکاناتی", "چقدر زمان", "چقدر طول",
+            "از کجا شروع", "چطور شروع",
             "how much", "what about it", "more details", "for that", "for this"
         ).any { lower.contains(it) } ||
             lower.startsWith("حالا ") ||
@@ -294,11 +297,24 @@ class ConversationMemory(
             return currentActiveTopic
         }
 
-        // Short implicit questions (< 45 chars and <= 3 meaningful tokens) stay attached to activeTopic
-        // unless they are clearly standalone entity/fact questions (e.g. "پایتخت ژاپن چیست؟")
-        val isExplicitFactDefinition = cleaned.contains("چیست") || cleaned.contains("کیست") ||
-            cleaned.contains("تفاوت ") || cleaned.contains("چرا ")
-        if (cleaned.length < 45 && newTokens.size <= 3 && !isExplicitFactDefinition) {
+        // Standalone questions (facts, definitions, math, explanations) must update topic rather than cling to old topic
+        val looksLikeStandaloneQuestion = cleaned.contains("چیست") || cleaned.contains("چیه") ||
+            cleaned.contains("کیست") || cleaned.contains("کجاست") || cleaned.contains("چرا ") ||
+            cleaned.contains("چند ") || cleaned.contains("تفاوت ") ||
+            Regex("""\d+\s*[+\-*/×÷]\s*\d+""").containsMatchIn(cleaned) ||
+            lower.startsWith("what is") || lower.startsWith("who is") || lower.startsWith("why ") ||
+            lower.startsWith("how many")
+
+        if (looksLikeStandaloneQuestion) {
+            return cleaned.take(80)
+        }
+
+        // Single-word topic clarification (e.g. "برنامه‌نویسی" -> "اندروید.") refines/updates topic
+        if (newTokens.size == 1 && !cleaned.endsWith("؟") && !cleaned.endsWith("?") && cleaned.length >= 4) {
+            return cleaned.take(80)
+        }
+
+        if (cleaned.length < 18 && newTokens.size <= 1) {
             return currentActiveTopic
         }
 

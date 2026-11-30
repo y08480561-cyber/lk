@@ -53,6 +53,16 @@ class IntentDetectionEngine(
             )
         }
 
+        // Explicit general knowledge / tech / definition questions must not be hijacked into planner CRUD
+        if (isGeneralKnowledgeOrTechQuestion(normalized)) {
+            return DetectedIntent(
+                intentType = "GENERAL_CHAT",
+                requiresTool = false,
+                tool = null,
+                detectedLanguage = lang
+            )
+        }
+
         // Check memory candidate statement (e.g., "ساعت ۱۱ می‌خوابم", "صبح‌ها آزادترم")
         detectMemoryCandidate(trimmed, normalized)?.let { (level, content) ->
             if (!hasPlannerActionCue(normalized, activeTopic, recentHistory)) {
@@ -181,6 +191,7 @@ class IntentDetectionEngine(
         if (isPureGreeting(s)) return DetectedIntent("GREETING", false, null, detectedLanguage = lang)
         if (isGeneralConversationalIdiomOrOpinion(s)) return DetectedIntent("GENERAL_CHAT", false, null, detectedLanguage = lang)
         if (isTextSummarizationRequest(s)) return DetectedIntent("SUMMARIZATION", false, null, detectedLanguage = lang)
+        if (isGeneralKnowledgeOrTechQuestion(s)) return DetectedIntent("GENERAL_CHAT", false, null, detectedLanguage = lang)
         if (isCapabilityQuestionWithoutDetails(s)) return DetectedIntent("PLANNING", false, null, detectedLanguage = lang)
 
         if (!lastAssistantText.isNullOrBlank()) {
@@ -203,14 +214,23 @@ class IntentDetectionEngine(
             return DetectedIntent("GENERAL_CHAT", false, null, detectedLanguage = lang)
         }
 
+        val hasDeleteVerb = s.contains("حذف") || s.contains("پاک کن") || lower.contains("delete") || lower.contains("remove")
+        val hasTaskEntity = s.contains("کار") || s.contains("وظیفه") || s.contains("فعالیت") || s.contains("تسک") ||
+            s.contains("برنامه") || lower.contains("task") || lower.contains("todo")
+        val hasCompletionVerb = s.contains("تیک بزن") || s.contains("انجام دادم") || s.contains("انجام شد") ||
+            s.contains("تکمیل شد") || (lower.contains("mark") && (lower.contains("completed") || lower.contains("done"))) ||
+            (lower.contains("complete") && (lower.contains("task") || lower.contains("habit")))
+        val hasTaskCompletionSubject = s.contains("تیک بزن") || hasTaskEntity || s.contains("تمرین") ||
+            s.contains("مطالعه") || lower.contains("reading")
+
         return when {
-            (s.contains("حذف") || s.contains("پاک کن") || lower.contains("delete") || lower.contains("remove")) && (s.contains("یادآور") || lower.contains("reminder")) ->
+            hasDeleteVerb && (s.contains("یادآور") || lower.contains("reminder")) ->
                 DetectedIntent("REMINDER_ACTION", true, "DELETE_REMINDER", isSensitive = true, detectedLanguage = lang)
-            (s.contains("حذف") || s.contains("پاک کن") || lower.contains("delete") || lower.contains("remove")) && (s.contains("هدف") || lower.contains("goal")) ->
+            hasDeleteVerb && (s.contains("هدف") || lower.contains("goal")) ->
                 DetectedIntent("GOAL_ACTION", true, "DELETE_GOAL", isSensitive = true, detectedLanguage = lang)
-            (s.contains("حذف") || s.contains("پاک کن") || lower.contains("delete") || lower.contains("remove")) && (s.contains("عادت") || lower.contains("habit")) ->
+            hasDeleteVerb && (s.contains("عادت") || lower.contains("habit")) ->
                 DetectedIntent("HABIT_ACTION", true, "DELETE_HABIT", isSensitive = true, detectedLanguage = lang)
-            s.contains("حذف") || s.contains("پاک کن") || lower.contains("delete") || lower.contains("remove") ->
+            hasDeleteVerb && hasTaskEntity ->
                 DetectedIntent("TASK_ACTION", true, "DELETE_TASK", isSensitive = true, detectedLanguage = lang)
 
             (s.contains("لیست یادآور") || s.contains("یادآورها") || s.contains("چه یادآور") || lower.contains("list reminder") || lower.contains("my reminders")) ->
@@ -231,7 +251,8 @@ class IntentDetectionEngine(
                 lower.contains("highest priority") || lower.contains("high priority") || lower.contains("priority tasks") ->
                 DetectedIntent("TASK_ACTION", true, "QUERY_HIGH_PRIORITY", detectedLanguage = lang)
 
-            (s.contains("حافظه") && (s.contains("بگرد") || s.contains("جستجو") || s.contains("پیدا") || s.contains("چی یادت"))) ||
+            (s.contains("حافظه") && !s.contains("رم") && !s.contains("کامپیوتر") && !s.contains("گوشی") &&
+                (s.contains("بگرد") || s.contains("جستجو") || s.contains("پیدا") || s.contains("چی یادت"))) ||
                 lower.contains("search memory") || lower.contains("what do you remember") ->
                 DetectedIntent("MEMORY_ACTION", true, "SEARCH_MEMORY", detectedLanguage = lang)
 
@@ -241,24 +262,25 @@ class IntentDetectionEngine(
             s.contains("برنامه بلندمدت") || s.contains("بلند مدت") || lower.contains("long term plan") || lower.contains("long-term plan") ->
                 DetectedIntent("PLANNING", true, "LONG_TERM_PLAN", detectedLanguage = lang)
 
-            s.contains("جابجا") || s.contains("دوباره تنظیم") || s.contains("وقت ندارم") ||
+            s.contains("جابجا") || s.contains("دوباره تنظیم") ||
+                (s.contains("وقت ندارم") && !s.contains("حوصله ندارم") && (hasTaskEntity || s.contains("فردا"))) ||
                 ((s.contains("انتقال") || s.contains("منتقل")) && (s.contains("کار") || s.contains("وظیفه") || s.contains("ناتمام"))) ||
                 lower.contains("reschedule") || (lower.contains("move") && (lower.contains("unfinished") || lower.contains("tasks"))) ->
                 DetectedIntent("PLANNING", true, "RESCHEDULE_PLAN", isSensitive = true, detectedLanguage = lang)
 
-            s.contains("ویرایش") || s.contains("تغییر ساعت") || s.contains("تغییر بده") || lower.contains("edit task") ->
+            ((s.contains("ویرایش") || s.contains("تغییر ساعت") || s.contains("تغییر بده")) &&
+                (hasTaskEntity || s.contains("ساعت"))) || lower.contains("edit task") ->
                 DetectedIntent("TASK_ACTION", true, "EDIT_TASK", detectedLanguage = lang)
 
-            s.contains("تیک بزن") || s.contains("انجام دادم") || s.contains("انجام شد") ||
-                (lower.contains("mark") && (lower.contains("completed") || lower.contains("done"))) ||
-                (lower.contains("complete") && (lower.contains("task") || lower.contains("habit"))) ->
+            hasCompletionVerb && hasTaskCompletionSubject ->
                 if (s.contains("عادت") || lower.contains("habit")) DetectedIntent("HABIT_ACTION", true, "CHECK_HABIT", detectedLanguage = lang)
                 else DetectedIntent("TASK_ACTION", true, "COMPLETE_TASK", detectedLanguage = lang)
 
             s.contains("تحلیل عادت") || s.contains("استمرار عادت") || s.contains("وضعیت عادت") || lower.contains("habit report") ->
                 DetectedIntent("HABIT_ACTION", true, "HABIT_REPORT", detectedLanguage = lang)
 
-            s.contains("تقسیم") || s.contains("خرد کن") || s.contains("مراحل هدف") || lower.contains("split goal") ->
+            (s.contains("تقسیم") || s.contains("خرد کن") || s.contains("مراحل هدف") || lower.contains("split goal")) &&
+                (s.contains("هدف") || lower.contains("goal")) ->
                 DetectedIntent("GOAL_ACTION", true, "SPLIT_GOAL", detectedLanguage = lang)
 
             isPlannerSummaryOrAnalysisRequest(s) ->
@@ -301,13 +323,17 @@ class IntentDetectionEngine(
     }
 
     private fun detectMemoryCandidate(raw: String, normalized: String): Pair<String, String>? {
+        if (normalized.contains("ساعت چنده") || normalized.contains("ساعت چند") || normalized.contains("چنده")) {
+            return null
+        }
         val hasPersonalScheduleOrHabitCue =
             normalized.contains("می‌خوابم") || normalized.contains("میخوابم") ||
                 normalized.contains("بیدار میشم") || normalized.contains("بیدار بشم") ||
                 normalized.contains("بیدار شوم") || normalized.contains("وقت آزادم") ||
                 normalized.contains("سر کارم") || normalized.contains("صبح‌ها") ||
                 normalized.contains("صبحها") || normalized.contains("شب‌ها") ||
-                normalized.contains("شبها") || normalized.contains("ساعت ")
+                normalized.contains("شبها") || normalized.contains("معمولاً ساعت") ||
+                normalized.contains("معمولا ساعت")
 
         val hasPersonalPrefCue =
             normalized.contains("دوست دارم") || normalized.contains("ترجیح میدم") ||
@@ -329,11 +355,28 @@ class IntentDetectionEngine(
         }
     }
 
+    private fun isGeneralKnowledgeOrTechQuestion(s: String): Boolean {
+        if (hasExplicitPlannerCommand(s)) return false
+        val lower = s.lowercase()
+        val hasTechOrGeneralMarker = s.contains("چیست") || s.contains("چیه") || s.contains("کیست") ||
+            s.contains("کجاست") || s.contains("تفاوت ") || s.contains("چرا آسمان") ||
+            s.contains("ویندوز") || s.contains("لینوکس") || s.contains("فتوشاپ") ||
+            s.contains("حافظه رم") || s.contains("کامپیوتر") || s.contains("فایل ") ||
+            s.contains("هوش مصنوعی") || s.contains("چطور کار می") || s.contains("چگونه کار می") ||
+            s.contains("کار نمی‌کند") || s.contains("کار نمیکند") || s.contains("ساعت چنده") ||
+            lower.contains("kotlin") || lower.contains("python") || lower.contains("java")
+        val mentionsPlannerEntity = s.contains("وظیفه") || s.contains("یادآور") || s.contains("عادت") ||
+            s.contains("روتین") || s.contains("برنامه امروز") || s.contains("برنامه فردا") ||
+            s.contains("تیک بزن") || s.contains("هدف جدید")
+        return hasTechOrGeneralMarker && !mentionsPlannerEntity
+    }
+
     private fun isGeneralConversationalIdiomOrOpinion(s: String): Boolean {
         val idiomOrOpinion = s.contains("سنگ روی یخ") ||
             s.contains("به نظرت") ||
             s.contains("فکر می‌کنی") ||
             s.contains("فکر میکنی") ||
+            (s.contains("حوصله ندارم") && !s.contains("برنامه")) ||
             (s.contains("بدون برنامه") && !s.contains("برنامه بچین") && !s.contains("برنامه بساز"))
         return idiomOrOpinion && !hasExplicitPlannerCommand(s)
     }
@@ -348,14 +391,20 @@ class IntentDetectionEngine(
     }
 
     private fun isPlannerSummaryOrAnalysisRequest(s: String): Boolean {
+        if (s.contains("هوش مصنوعی") || s.contains("علم") || s.contains("تکنولوژی") || s.contains("فناوری")) {
+            return false
+        }
+        val hasPlannerNoun = s.contains("من") || s.contains("کار") || s.contains("هدف") ||
+            s.contains("عادت") || s.contains("برنامه") || s.contains("هفته") || s.contains("امروز") || s.contains("گزارش")
         val hasSummaryWord = s.contains("خلاصه") && (
             s.contains("پیشرفت") || s.contains("عملکرد") || s.contains("برنامه") ||
                 s.contains("هفته") || s.contains("کار") || s.contains("هدف") || s.contains("عادت")
             )
-        val hasProgressOrRecommendation = s.contains("پیشرفت") || s.contains("عملکرد") || s.contains("پیشنهاد بهبود")
+        val hasProgressOrRecommendation = ((s.contains("پیشرفت") || s.contains("عملکرد")) && hasPlannerNoun) ||
+            s.contains("پیشنهاد بهبود")
         val hasPlannerAnalysis = s.contains("تحلیل") && !s.contains("عادت") && (
-            s.contains("عملکرد") || s.contains("پیشرفت") || s.contains("برنامه") ||
-                s.contains("کارها") || s.contains("وظایف") || s.contains("هفته") || s.contains("امروز")
+            (s.contains("عملکرد") && hasPlannerNoun) || (s.contains("پیشرفت") && hasPlannerNoun) ||
+                s.contains("برنامه") || s.contains("کارها") || s.contains("وظایف") || s.contains("هفته") || s.contains("امروز")
             )
         return hasSummaryWord || hasProgressOrRecommendation || hasPlannerAnalysis
     }
@@ -429,10 +478,12 @@ class IntentDetectionEngine(
     }
 
     private fun isPureGreeting(s: String): Boolean {
-        val clean = s.replace("!", "").replace("؟", "").replace(".", "").trim().lowercase()
+        val clean = s.replace("!", "").replace("؟", "").replace("?", "").replace(".", "").trim().lowercase()
         return clean in setOf(
-            "سلام", "سلام خوبی", "سلام وقت بخیر", "درود", "صبح بخیر",
-            "عصر بخیر", "شب بخیر", "خسته نباشی", "hi", "hello", "hey"
+            "سلام", "سلام خوبی", "سلام وقت بخیر", "سلام داداش", "درود", "صبح بخیر",
+            "عصر بخیر", "شب بخیر", "خسته نباشی", "خدا قوت",
+            "چخبر", "چه خبر", "چطوری", "خوبی", "مرسی", "ممنون", "متشکرم",
+            "یا حیدر", "یا علی", "hi", "hello", "hey", "good morning", "good evening"
         )
     }
 
@@ -448,9 +499,15 @@ class IntentDetectionEngine(
 
     private fun hasTaskCreationCue(s: String): Boolean {
         val lower = s.lowercase()
-        return s.startsWith("کار") || s.startsWith("فعالیت") || s.contains("قرار بده") ||
+        val isQuestionOrProblem = s.contains("چطور") || s.contains("چیست") || s.contains("چیه") ||
+            s.contains("کار نمی‌کند") || s.contains("کار نمیکند") || s.contains("چه کارهایی")
+        if (isQuestionOrProblem) return false
+        return (s.startsWith("کار ") && !s.contains("در کارم")) ||
+            (s.startsWith("فعالیت ") && !s.contains("چیست")) ||
+            s.contains("قرار بده") ||
             s.contains("افزودن کار") || s.contains("اضافه کردن کار") || s.contains("کار جدید") ||
-            s.contains("فعالیت جدید") || s.contains("اضافه کن") || s.contains("ثبت کار") ||
+            s.contains("فعالیت جدید") || s.contains("ثبت کار") ||
+            (s.contains("اضافه کن") && (s.contains("کار") || s.contains("برنامه") || s.contains("وظیفه"))) ||
             s.contains("در برنامه‌ام") || s.contains("تو برنامه‌ام") ||
             lower.startsWith("add ") || lower.contains("add task") ||
             (lower.startsWith("schedule ") && !lower.contains("my day") && !lower.contains("week")) ||
@@ -465,23 +522,36 @@ class IntentDetectionEngine(
         if (isNonPlannerProjectContext(s, activeTopic, recentHistory)) {
             return false
         }
+        if (isGeneralKnowledgeOrTechQuestion(s)) {
+            return false
+        }
         val lower = s.lowercase()
         val plannerCues = listOf(
-            "هدف", "کار", "فعالیت", "وظیفه", "عادت", "روتین", "تقسیم", "خرد کن",
-            "پیشرفت", "گزارش", "عملکرد", "انجام شده", "انجام نشده", "کارهای عقب",
-            "باقیمانده", "ناتمام", "زمان‌بندی", "بچین", "ثبت", "اضافه", "قرار بده",
-            "ویرایش", "تغییر ساعت", "حذف", "پاک کن", "تیک", "تکمیل", "جابجا", "پیشنهاد بهبود",
-            "مرور", "صبحگاهی", "شبانه", "هفتگی", "بلندمدت", "اولویت", "حافظه", "منتقل",
+            "هدف", "وظیفه", "فعالیت", "عادت", "روتین",
+            "کار جدید", "ثبت کار", "افزودن کار", "کارهای امروز", "کارهای عقب", "کارهای من",
+            "انجام نشده", "باقیمانده", "ناتمام", "زمان‌بندی", "بچین", "قرار بده",
+            "تغییر ساعت", "تیک بزن", "جابجا", "پیشنهاد بهبود",
+            "مرور", "صبحگاهی", "شبانه", "هفتگی", "بلندمدت", "اولویت", "منتقل",
             "یادآور", "یادآوری", "یادم بنداز", "الارم", "آلارم",
             "برنامه روزانه", "برنامه امروز", "برنامه فردا", "برنامه سبک", "این هفته",
-            "goal", "task", "habit", "schedule", "delete", "remind", "reminder", "daily plan", "weekly plan",
-            "add ", "move ", "mark ", "completed", "unfinished", "priority", "morning",
-            "evening", "weekly", "long term", "delayed", "memory", "remember", "reschedule"
+            "goal", "task", "habit", "schedule", "remind", "reminder", "daily plan", "weekly plan",
+            "add ", "move ", "mark ", "unfinished", "priority", "morning",
+            "evening", "weekly", "long term", "delayed", "search memory", "what do you remember", "reschedule"
         )
         if (plannerCues.any { lower.contains(it) }) return true
 
-        // Context-aware check for bare "تحلیل", "خلاصه", "برنامه", "عقب"
         if (isPlannerSummaryOrAnalysisRequest(s)) return true
+        if ((s.contains("حذف") || s.contains("پاک کن") || lower.contains("delete") || lower.contains("remove")) &&
+            (s.contains("کار") || s.contains("برنامه") || s.contains("تسک"))) {
+            return true
+        }
+        if ((s.contains("حافظه") && (s.contains("بگرد") || s.contains("جستجو") || s.contains("پیدا") || s.contains("چی یادت")))) {
+            return true
+        }
+        if ((s.contains("ویرایش") || s.contains("تغییر بده")) && (s.contains("کار") || s.contains("برنامه") || s.contains("ساعت"))) {
+            return true
+        }
+        if (hasTaskCreationCue(s)) return true
         if (s.contains("برنامه") && !s.contains("برنامه اجرایی") && !s.contains("فروشگاه") &&
             !s.contains("بدون برنامه") && !s.contains("تمرین") && !s.contains("ورزش") && !s.contains("غذا")) {
             return true

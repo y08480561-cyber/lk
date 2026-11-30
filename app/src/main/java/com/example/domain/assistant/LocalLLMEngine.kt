@@ -147,6 +147,17 @@ object LocalOutputQualityGuard {
             .trim()
     }
 
+    fun sanitizeStreamChunk(rawChunk: String, isStartOfStream: Boolean): String {
+        if (rawChunk.isEmpty()) return ""
+        var cleaned = rawChunk.replace(CONTROL_MARKER_REGEX, "")
+        if (isStartOfStream) {
+            cleaned = cleaned
+                .trimStart()
+                .replace(Regex("^(دستیار|Assistant)\\s*:\\s*"), "")
+        }
+        return cleaned
+    }
+
     fun normalizeAlternatingTurns(turns: List<LiteRtTurn>): List<LiteRtTurn> {
         val cleaned = turns.mapNotNull { t ->
             val cleanText = sanitizeModelOutput(t.text)
@@ -506,14 +517,16 @@ class LocalLLMEngine(
 
             try {
                 val normalizedHistory = LocalOutputQualityGuard.normalizeAlternatingTurns(request.historyTurns)
-                conversation = createConfiguredConversation(
+                val (budgetedConv, measuredPromptTokens) = createBudgetedConversation(
                     activeEngine = activeEngine,
                     systemInstruction = request.systemInstruction,
                     historyTurns = normalizedHistory,
+                    currentUserMessage = request.currentUserMessage,
                     settings = settings
                 )
+                conversation = budgetedConv
                 activeConversationRef.set(conversation)
-                promptTokenCount = runCatching { conversation.getTokenCount() }.getOrDefault(0)
+                promptTokenCount = measuredPromptTokens
 
                 val builder = StringBuilder()
                 val repConfig = buildRepetitionPenaltyConfig(settings)
@@ -659,18 +672,21 @@ class LocalLLMEngine(
 
             try {
                 val normalizedHistory = LocalOutputQualityGuard.normalizeAlternatingTurns(request.historyTurns)
-                conversation = createConfiguredConversation(
+                val (budgetedConv, measuredPromptTokens) = createBudgetedConversation(
                     activeEngine = activeEngine,
                     systemInstruction = request.systemInstruction,
                     historyTurns = normalizedHistory,
+                    currentUserMessage = request.currentUserMessage,
                     settings = settings
                 )
+                conversation = budgetedConv
                 activeConversationRef.set(conversation)
-                promptTokenCount = runCatching { conversation.getTokenCount() }.getOrDefault(0)
+                promptTokenCount = measuredPromptTokens
 
                 val repConfig = buildRepetitionPenaltyConfig(settings)
                 val ngramConfig = buildNoRepeatNgramConfig(settings)
                 var abortedForLoop = false
+                var emittedAnyContent = false
 
                 conversation.sendMessageAsync(
                     message = Message.user(request.currentUserMessage),
@@ -683,13 +699,12 @@ class LocalLLMEngine(
                     val rawChunk = extractTextFromMessage(msg)
                     if (rawChunk.isNotEmpty()) {
                         chunkCounter++
-                        val sanitizedChunk = LocalOutputQualityGuard.sanitizeModelOutput(rawChunk)
-                        val chunkToAppend = if (rawChunk.startsWith(" ") && sanitizedChunk.isNotEmpty() && !sanitizedChunk.startsWith(" ")) {
-                            " $sanitizedChunk"
-                        } else {
-                            sanitizedChunk
-                        }
-                        if (chunkToAppend.isNotEmpty()) {
+                        val chunkToAppend = LocalOutputQualityGuard.sanitizeStreamChunk(
+                            rawChunk = rawChunk,
+                            isStartOfStream = !emittedAnyContent
+                        )
+                        if (chunkToAppend.isNotEmpty() && (emittedAnyContent || chunkToAppend.isNotBlank())) {
+                            emittedAnyContent = true
                             totalAcc.append(chunkToAppend)
                             emit(chunkToAppend)
                         }
@@ -738,6 +753,33 @@ class LocalLLMEngine(
             }
         }
     }.flowOn(Dispatchers.IO)
+
+    private fun createBudgetedConversation(
+        activeEngine: Engine,
+        systemInstruction: String,
+        historyTurns: List<LiteRtTurn>,
+        currentUserMessage: String,
+        settings: GenerationSettings
+    ): Pair<Conversation, Int> {
+        val maxContext = modelInspection?.maxContextTokens?.takeIf { it in 512..DEFAULT_MAX_NUM_TOKENS }
+            ?: DEFAULT_MAX_NUM_TOKENS
+        val promptTokenBudget = (maxContext - settings.maxOutputTokens - 64).coerceAtLeast(256)
+        val remainingHistory = historyTurns.toMutableList()
+        var conv = createConfiguredConversation(activeEngine, systemInstruction, remainingHistory, settings)
+        var measured = runCatching { conv.getTokenCount() }.getOrDefault(0)
+        // Approximate extra tokens for currentUserMessage so total prompt + output stays inside context
+        val estimatedUserTokens = (currentUserMessage.length / 2).coerceAtLeast(16)
+        while (remainingHistory.size >= 2 && (measured + estimatedUserTokens) > promptTokenBudget) {
+            runCatching { conv.close() }
+            remainingHistory.removeAt(0)
+            if (remainingHistory.isNotEmpty() && !remainingHistory.first().isFromUser) {
+                remainingHistory.removeAt(0)
+            }
+            conv = createConfiguredConversation(activeEngine, systemInstruction, remainingHistory, settings)
+            measured = runCatching { conv.getTokenCount() }.getOrDefault(0)
+        }
+        return conv to measured
+    }
 
     private fun createConfiguredConversation(
         activeEngine: Engine,

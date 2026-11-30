@@ -135,8 +135,15 @@ class ContextManager(
         """.trimIndent()
 
         // Strictly isolated to `sessionId` (never reads messages or memory from other conversations)
+        val trimmedInput = userMessage.trim()
         val recentMessages = memoryManager.getRecentMessages(sessionId, 12)
-            .filterNot { it.isFromUser && it.text == userMessage.trim() }
+            .let { list ->
+                if (list.lastOrNull()?.let { it.isFromUser && it.text.trim() == trimmedInput } == true) {
+                    list.dropLast(1)
+                } else {
+                    list
+                }
+            }
             .takeLast(10)
 
         val memSnapshot = conversationMemory?.getSnapshot(sessionId)

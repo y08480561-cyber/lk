@@ -255,18 +255,6 @@ class ResponseGenerator(
             cleaned = prefix ?: return ""
         }
 
-        // Prevent exact verbatim repetition of immediately preceding assistant reply
-        val lastAssistantReply = prompt.context.recentConversation
-            .lastOrNull { !it.isFromUser && !it.isError }
-            ?.text
-            ?.trim()
-        if (!lastAssistantReply.isNullOrBlank() && cleaned == lastAssistantReply && tool == null) {
-            cleaned = if (prompt.detectedLanguage == "en") {
-                "$cleaned\n\nLet me know if you'd like to explore a specific detail further."
-            } else {
-                "$cleaned\n\nاگر بخواهی می‌توانم همین موضوع را دقیق‌تر یا با زاویه دیگری بررسی کنم."
-            }
-        }
         return cleaned
     }
 

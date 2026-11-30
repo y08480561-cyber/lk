@@ -4,6 +4,7 @@ import com.example.data.local.entity.AssistantMessageEntity
 import com.example.data.preferences.AssistantPersonality
 import com.example.utilities.PersianTextUtils
 import com.example.utilities.ServiceAvailabilityProvider
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.util.UUID
 
@@ -32,7 +33,8 @@ class ConversationEngine(
         personality: AssistantPersonality = personalityProvider?.invoke() ?: AssistantPersonality.MOTIVATIONAL,
         idempotencyKey: String? = null,
         skipUserMessagePersist: Boolean = false,
-        onStreamingChunk: ((String) -> Unit)? = null
+        onStreamingChunk: ((String) -> Unit)? = null,
+        preloadedContext: MemoryContext? = null
     ): AssistantMessageEntity {
         val cleanInput = userMessage.trim()
         if (!skipUserMessagePersist) {
@@ -66,7 +68,7 @@ class ConversationEngine(
         val isServiceReady = (availabilityProvider?.refresh() ?: true) || (localLLMEngine?.isReady() == true)
 
         // 1. Context Retrieval (provides activeTopic + isolated recent history for intent & reply)
-        val context = contextManager.buildContext(
+        val context = preloadedContext ?: contextManager.buildContext(
             userMessage = cleanInput,
             userName = userName,
             sessionId = sessionId
@@ -97,65 +99,77 @@ class ConversationEngine(
         // 5. Generate & Validate Response (stream incrementally when backed by LocalLiteRtAiProvider)
         var outcome: ResponseGenerationOutcome? = null
         if (onStreamingChunk != null && responseGenerator.canStream(prompt, isServiceReady)) {
-            val acc = StringBuilder()
-            responseGenerator.generateStream(prompt).collect { chunk ->
-                if (chunk.isNotEmpty()) {
-                    acc.append(chunk)
-                    val displayStream = acc.toString().trimStart()
-                    if (displayStream.isNotEmpty()) {
-                        onStreamingChunk(displayStream)
+            try {
+                val acc = StringBuilder()
+                responseGenerator.generateStream(prompt).collect { chunk ->
+                    if (chunk.isNotEmpty()) {
+                        acc.append(chunk)
+                        val displayStream = acc.toString().trimStart()
+                        if (displayStream.isNotEmpty()) {
+                            onStreamingChunk(displayStream)
+                        }
                     }
                 }
-            }
-            val streamedRaw = acc.toString().trim()
-            if (streamedRaw.isNotEmpty()) {
-                val parsedCall = toolRouter?.parseToolCallFromJson(streamedRaw)
-                if (parsedCall != null) {
-                    executionResult = toolRouter.executeAction(parsedCall.action, parsedCall.arguments)
-                    val styled = responseGenerator.applyDeterministicPersonalityTone(
-                        coreSummary = executionResult.summaryText,
-                        personality = personality,
-                        hasPendingConfirmation = executionResult.pendingConfirmationType != null
-                    )
-                    outcome = ResponseGenerationOutcome(text = styled, isRemoteSuccess = false, isError = false)
-                } else {
-                    val validated = responseGenerator.validate(streamedRaw, prompt)
-                    if (validated.isNotBlank()) {
-                        outcome = ResponseGenerationOutcome(text = validated, isRemoteSuccess = true)
-                    } else {
-                        outcome = ResponseGenerationOutcome(
-                            text = if (intent.detectedLanguage == "en") {
-                                "The local model produced a repetitive response and was stopped. Please ask more concisely."
-                            } else {
-                                "مدل محلی دچار تکرار غیرعادی خروجی شد و متوقف گردید. لطفاً پرسش را کوتاه‌تر یا دقیق‌تر بپرسید."
-                            },
-                            isRemoteSuccess = false,
-                            isError = true,
-                            errorReason = GenerationStopReason.REPETITION_GUARD.name
+                val streamedRaw = acc.toString().trim()
+                if (streamedRaw.isNotEmpty()) {
+                    val parsedCall = toolRouter?.parseToolCallFromJson(streamedRaw)
+                    if (parsedCall != null) {
+                        executionResult = toolRouter.executeAction(parsedCall.action, parsedCall.arguments)
+                        val styled = responseGenerator.applyDeterministicPersonalityTone(
+                            coreSummary = executionResult.summaryText,
+                            personality = personality,
+                            hasPendingConfirmation = executionResult.pendingConfirmationType != null
                         )
+                        outcome = ResponseGenerationOutcome(text = styled, isRemoteSuccess = false, isError = false)
+                    } else {
+                        val validated = responseGenerator.validate(streamedRaw, prompt)
+                        if (validated.isNotBlank()) {
+                            outcome = ResponseGenerationOutcome(text = validated, isRemoteSuccess = true)
+                        } else {
+                            outcome = ResponseGenerationOutcome(
+                                text = if (intent.detectedLanguage == "en") {
+                                    "The local model produced a repetitive response and was stopped. Please ask more concisely."
+                                } else {
+                                    "مدل محلی دچار تکرار غیرعادی خروجی شد و متوقف گردید. لطفاً پرسش را کوتاه‌تر یا دقیق‌تر بپرسید."
+                                },
+                                isRemoteSuccess = false,
+                                isError = true,
+                                errorReason = GenerationStopReason.REPETITION_GUARD.name
+                            )
+                        }
                     }
+                } else {
+                    val diag = localLLMEngine?.lastDiagnostic?.value
+                    val errText = when (diag?.stopReason) {
+                        GenerationStopReason.REPETITION_GUARD ->
+                            if (intent.detectedLanguage == "en") {
+                                "The local model produced a repetitive response and was stopped."
+                            } else {
+                                "مدل محلی دچار تکرار غیرعادی خروجی شد و متوقف گردید. لطفاً دوباره امتحان کنید."
+                            }
+                        else ->
+                            if (intent.detectedLanguage == "en") {
+                                "No valid output was produced by the local model."
+                            } else {
+                                "مدل آفلاین خروجی معتبری تولید نکرد. لطفاً دوباره امتحان کنید."
+                            }
+                    }
+                    outcome = ResponseGenerationOutcome(
+                        text = errText,
+                        isRemoteSuccess = false,
+                        isError = true,
+                        errorReason = diag?.stopReason?.name ?: GenerationStopReason.EMPTY_OUTPUT.name
+                    )
                 }
-            } else {
-                val diag = localLLMEngine?.lastDiagnostic?.value
-                val errText = when (diag?.stopReason) {
-                    GenerationStopReason.REPETITION_GUARD ->
-                        if (intent.detectedLanguage == "en") {
-                            "The local model produced a repetitive response and was stopped."
-                        } else {
-                            "مدل محلی دچار تکرار غیرعادی خروجی شد و متوقف گردید. لطفاً دوباره امتحان کنید."
-                        }
-                    else ->
-                        if (intent.detectedLanguage == "en") {
-                            "No valid output was produced by the local model."
-                        } else {
-                            "مدل آفلاین خروجی معتبری تولید نکرد. لطفاً دوباره امتحان کنید."
-                        }
-                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val errInfo = ErrorHandler().mapException(e)
                 outcome = ResponseGenerationOutcome(
-                    text = errText,
+                    text = if (intent.detectedLanguage == "en") errInfo.englishMessage else errInfo.persianMessage,
                     isRemoteSuccess = false,
                     isError = true,
-                    errorReason = diag?.stopReason?.name ?: GenerationStopReason.EMPTY_OUTPUT.name
+                    errorReason = errInfo.code.name
                 )
             }
         }
@@ -180,7 +194,7 @@ class ConversationEngine(
             }
         }
 
-        val finalOutcome = outcome!!
+        val finalOutcome = outcome
         val pendingType = executionResult?.pendingConfirmationType
         val pendingPayload = executionResult?.pendingConfirmationPayload
         val pendingStatus = if (pendingType != null) "PENDING" else null

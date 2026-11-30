@@ -49,6 +49,20 @@ class ConversationManager(
         localLLMEngine?.cancelActiveGeneration()
     }
 
+    fun clearUiTransientState() {
+        _streamingText.value = null
+        if (_systemStatus.value == AssistantSystemStatus.LOADING ||
+            _systemStatus.value == AssistantSystemStatus.FETCHING ||
+            _systemStatus.value == AssistantSystemStatus.ERROR
+        ) {
+            _systemStatus.value = if (availabilityManager.currentSnapshot().isAvailable) {
+                AssistantSystemStatus.IDLE
+            } else {
+                AssistantSystemStatus.UNAVAILABLE
+            }
+        }
+    }
+
     fun observeConversations(): Flow<List<ConversationSessionEntity>> =
         historyRepository.observeConversations()
 
@@ -153,8 +167,8 @@ class ConversationManager(
 
         return try {
             _systemStatus.value = AssistantSystemStatus.FETCHING
-            // Ensure context & memory retrieval warms up strictly for `conversationId`
-            contextManager.buildContext(
+            // Ensure context & memory retrieval warms up strictly for `conversationId` and reuse it
+            val warmedContext = contextManager.buildContext(
                 userMessage = cleanInput,
                 userName = userName,
                 sessionId = conversationId
@@ -169,7 +183,8 @@ class ConversationManager(
                 personality = personality,
                 idempotencyKey = clientMessageId,
                 skipUserMessagePersist = true,
-                onStreamingChunk = { partial -> _streamingText.value = partial }
+                onStreamingChunk = { partial -> _streamingText.value = partial },
+                preloadedContext = warmedContext
             )
 
             // Sync isolated ConversationMemory with the assistant reply

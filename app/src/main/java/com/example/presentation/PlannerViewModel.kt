@@ -34,7 +34,9 @@ import com.example.domain.assistant.ReviewObstacle
 import com.example.notifications.ReminderScheduler
 import com.example.utilities.JalaliCalendar
 import com.example.utilities.ServiceAvailabilityProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -82,6 +84,7 @@ class PlannerViewModel(
     private val _runtimeSessionToken = MutableStateFlow(initialSessionToken)
     private val _localModelTestResult = MutableStateFlow<LocalModelTestResult?>(null)
     private val _isTestingLocalModel = MutableStateFlow(false)
+    private var assistantSendJob: Job? = null
 
     val modelDownloadState: StateFlow<ModelDownloadSnapshot> =
         modelDownloadManager?.state ?: MutableStateFlow(ModelDownloadSnapshot())
@@ -844,8 +847,9 @@ class PlannerViewModel(
     fun sendAssistantMessage(input: String, explicitClientMessageId: String? = null) {
         val trimmed = input.trim()
         if (trimmed.isBlank()) return
+        if (_isAssistantThinking.value || assistantSendJob?.isActive == true) return
         val clientMessageId = explicitClientMessageId ?: UUID.randomUUID().toString()
-        viewModelScope.launch {
+        assistantSendJob = viewModelScope.launch {
             _isAssistantThinking.value = true
             _assistantError.value = null
             _lastFailedInput.value = null
@@ -877,6 +881,8 @@ class PlannerViewModel(
                     _lastFailedInput.value = trimmed
                     _lastFailedClientMessageId.value = clientMessageId
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _assistantError.value = "خطا در برقراری ارتباط با دستیار: ${e.localizedMessage ?: "نامشخص"}"
                 _lastFailedInput.value = trimmed
@@ -1037,6 +1043,7 @@ class PlannerViewModel(
     }
 
     fun startNewAssistantSession() {
+        cancelAssistantGeneration()
         viewModelScope.launch {
             val newId = conversationManager?.createConversation("گفتگوی جدید")
                 ?: conversationEngine.memoryManager.createNewSession("گفتگوی جدید")
@@ -1049,6 +1056,7 @@ class PlannerViewModel(
     }
 
     fun selectAssistantSession(sessionId: Long) {
+        cancelAssistantGeneration()
         viewModelScope.launch {
             conversationManager?.continueConversation(sessionId)
             _activeSessionId.value = sessionId
@@ -1240,8 +1248,12 @@ class PlannerViewModel(
     }
 
     fun cancelAssistantGeneration() {
+        assistantSendJob?.cancel()
+        assistantSendJob = null
         conversationManager?.cancelGeneration()
+        conversationManager?.clearUiTransientState()
         localLLMEngine?.cancelActiveGeneration()
+        _isAssistantThinking.value = false
     }
 
     fun refreshOfflineModelState() {

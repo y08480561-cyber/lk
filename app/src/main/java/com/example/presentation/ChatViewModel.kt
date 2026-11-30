@@ -12,6 +12,8 @@ import com.example.domain.assistant.AssistantSystemStatus
 import com.example.domain.assistant.ConversationEngine
 import com.example.domain.assistant.ConversationManager
 import com.example.utilities.ServiceAvailabilityProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +38,7 @@ class ChatViewModel(
     private val _isThinking = MutableStateFlow(false)
     private val _isFetching = MutableStateFlow(false)
     private val _errorMessage = MutableStateFlow<String?>(null)
+    private var sendJob: Job? = null
 
     val isThinking: StateFlow<Boolean> = _isThinking.asStateFlow()
     val isFetchingHistory: StateFlow<Boolean> = _isFetching.asStateFlow()
@@ -60,7 +63,11 @@ class ChatViewModel(
     )
 
     fun cancelGeneration() {
+        sendJob?.cancel()
+        sendJob = null
         conversationManager?.cancelGeneration()
+        conversationManager?.clearUiTransientState()
+        _isThinking.value = false
     }
 
     fun sendMessage(
@@ -70,9 +77,10 @@ class ChatViewModel(
     ) {
         val trimmed = userText.trim()
         if (trimmed.isBlank()) return
+        if (_isThinking.value || sendJob?.isActive == true) return
         availabilityProvider.refresh()
         conversationManager?.refreshAvailability()
-        viewModelScope.launch {
+        sendJob = viewModelScope.launch {
             _isThinking.value = true
             _errorMessage.value = null
             try {
@@ -98,6 +106,8 @@ class ChatViewModel(
                 if (reply.isError) {
                     _errorMessage.value = reply.text
                 }
+            } catch (e: CancellationException) {
+                throw e
             } finally {
                 _isThinking.value = false
             }
@@ -105,11 +115,13 @@ class ChatViewModel(
     }
 
     fun startNewSession() {
+        cancelGeneration()
         viewModelScope.launch {
             val newId = conversationManager?.createConversation()
                 ?: conversationEngine.memoryManager.createNewSession()
             activeSessionId.value = newId
             pageNumber.value = 0
+            _errorMessage.value = null
         }
     }
 

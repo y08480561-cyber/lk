@@ -22,9 +22,9 @@ data class LiteRtPromptRequest(
 class PromptManager {
 
     companion object {
-        const val DEFAULT_MAX_HISTORY_TURNS = 6
-        const val DEFAULT_MAX_HISTORY_CHARS = 900
-        private const val MAX_TURN_SNIPPET_CHARS = 240
+        const val DEFAULT_MAX_HISTORY_TURNS = 8
+        const val DEFAULT_MAX_HISTORY_CHARS = 1200
+        private const val MAX_TURN_SNIPPET_CHARS = 360
     }
 
     /**
@@ -58,12 +58,12 @@ class PromptManager {
         val systemLines = mutableListOf<String>()
         if (isEnglish) {
             systemLines += "You are TAK1 AI (همراه تک1), an offline on-device smart assistant running locally on the user's phone."
-            systemLines += "Reply in natural, clear, non-repetitive English. $personalityGuidance"
-            systemLines += "Rules: Answer directly and accurately; give step-by-step lists only for multi-step plans; ask one concise clarifying question if critical details are missing; never invent facts or database entries."
+            systemLines += "Reply in natural, clear, non-repetitive English matching the user's intent directly. $personalityGuidance"
+            systemLines += "Rules: Be concise and accurate; use step-by-step lists only when helpful; ask at most one brief clarifying question when truly needed; never invent facts or tool actions."
         } else {
-            systemLines += "تو «همراه تک1» (TAK1 AI)، دستیار هوشمند فارسی‌زبان و کاملاً آفلاین هستی."
-            systemLines += "به فارسی کاملاً طبیعی، روان، دقیق و غیرتکراری پاسخ بده. $personalityGuidance"
-            systemLines += "اصول پاسخ‌گویی: مستقیم و کاربردی جواب بده؛ از عبارت‌های کلیشه‌ای، کتابیِ خشک و تکرار یک جمله بپرهیز؛ برای کارهای پیچیده یا برنامه‌ریزی گام‌به‌گام بنویس؛ اگر اطلاعات کافی نیست فقط یک سؤال کوتاه بپرس؛ هیچ داده، ساعت یا تاریخ جعلی نساز."
+            systemLines += "You are TAK1 AI (همراه تک1), an intelligent, calm, respectful offline Persian assistant running locally on the user's phone."
+            systemLines += "Reply directly to the user's latest message in natural, fluent standard Persian without rigid chatbot phrasing or invented facts."
+            systemLines += "Respond warmly to greetings and cultural expressions, answer questions directly, and ask one brief question only if needed. $personalityGuidance"
         }
 
         if (!effectiveUserName.isNullOrBlank()) {
@@ -72,7 +72,7 @@ class PromptManager {
         if (!userRole.isNullOrBlank()) {
             systemLines += if (isEnglish) "User role: $userRole" else "حرفه کاربر: $userRole"
         }
-        if (context.activeTopic.isNotBlank() && isLikelyContextualFollowUp(cleanQuestion)) {
+        if (context.activeTopic.isNotBlank() && isLikelyContextualFollowUp(cleanQuestion, context.activeTopic)) {
             systemLines += if (isEnglish) {
                 "Active conversation topic: ${context.activeTopic}"
             } else {
@@ -241,13 +241,40 @@ class PromptManager {
             .joinToString("\n")
     }
 
-    private fun isLikelyContextualFollowUp(question: String): Boolean {
-        val lower = question.lowercase()
-        if (question.length <= 36) return true
-        return listOf(
+    private fun isLikelyContextualFollowUp(question: String, activeTopic: String): Boolean {
+        if (activeTopic.isBlank()) return false
+        val trimmed = question.trim()
+        val lower = trimmed.lowercase()
+
+        val pureGreetingOrThanks = lower in setOf(
+            "سلام", "سلام خوبی", "درود", "چخبر", "چه خبر", "خوبی", "مرسی", "ممنون",
+            "متشکرم", "یا حیدر", "یا علی", "hi", "hello", "hey"
+        )
+        if (pureGreetingOrThanks) return false
+
+        val hasAnaphoraCue = listOf(
             " آن", " این", " همین", " اون", "درباره‌اش", "دربارش", "هزینه", "امکانات",
-            "ادامه", "مراحل", "چیکار کنم", "چطور", "that", "this", "more"
-        ).any { lower.contains(it) }
+            "ادامه", "مراحل", "شروع کنم", "چیکار کنم", "چطور انجام", "that", "this", "more details"
+        ).any { lower.contains(it) } ||
+            lower.startsWith("حالا ") || lower.startsWith("پس ") || lower.startsWith("خب ")
+        if (hasAnaphoraCue) return true
+
+        val looksLikeStandaloneFactOrMath = lower.contains("چیست") || lower.contains("چیه") ||
+            lower.contains("کیست") || lower.contains("کجاست") || lower.contains("چرا ") ||
+            lower.contains("چند ") || Regex("""\d+\s*[+\-*/×÷]\s*\d+""").containsMatchIn(lower) ||
+            lower.startsWith("what is") || lower.startsWith("who is") || lower.startsWith("why ")
+        if (looksLikeStandaloneFactOrMath) return false
+
+        val topicTokens = activeTopic.lowercase()
+            .split(Regex("[\\s،.!؟?,:;()«»\"']+"))
+            .filter { it.length >= 3 }
+            .toSet()
+        val questionTokens = lower
+            .split(Regex("[\\s،.!؟?,:;()«»\"']+"))
+            .filter { it.length >= 3 }
+        if (questionTokens.any { it in topicTokens }) return true
+
+        return trimmed.length <= 28 && questionTokens.size <= 2
     }
 
     private fun isPlannerRelatedQuestion(question: String): Boolean {
@@ -309,26 +336,27 @@ class PromptManager {
             """.trimIndent()
         } ?: "هیچ عملیات پایگاه‌داده‌ای در این نوبت اجرا نشده است."
 
-        val langInstruction = if (prompt.detectedLanguage == "en") {
-            "Respond naturally in clear, helpful English matching the user's language."
+        val basePrompt = if (prompt.detectedLanguage == "en") {
+            "You are TAK1 AI (همراه تک1), an offline smart assistant. Respond naturally in clear, helpful English matching the user's intent."
         } else {
-            "به فارسی کاملاً طبیعی، دقیق، غیرتکراری و کاربردی پاسخ بده."
+            "You are TAK1 AI (همراه تک1), an intelligent, calm, respectful smart assistant.\n" +
+                "به زبان فارسی روان، معیار و طبیعی پاسخ بده و دقیقاً به منظور آخرین پیام کاربر بپرداز. " +
+                "به احوالپرسی‌ها و عبارات محاوره‌ای گرم و محترمانه پاسخ بده، از الگوهای تکراری و درصدهای ساختگی پرهیز کن و فقط در صورت نیاز یک سؤال کوتاه بپرس."
         }
 
         return """
-            تو دستیار هوشمند حرفه‌ای اپلیکیشن برنامه‌ریزی «همراه تک1» هستی.
+            $basePrompt
             شناسه گفتگوی ایزوله: ${context.sessionId}
             شخصیت فعال انتخاب‌شده توسط کاربر: **${prompt.personality.persianLabel} (${prompt.personality.englishLabel})**
             دستورالعمل لحن شخصیت: ${prompt.personality.toneInstruction}
 
-            قوانین اصلی تو:
-            1. $langInstruction
-            2. صداقت و دقت مطلق: اگر عملیات در پایگاه‌داده اجرا نشده (executed=false)، هرگز نگو ثبت یا حذف شد. هیچ عدد، آمار، یا وضعیت تکمیل جعلی نساز و صرفاً داده‌های واقعی snapshot و گزارش ابزار را بازتاب بده. تغییر لحن شخصیت هرگز نباید دقت اعداد، تاریخ‌ها و حقایق را تغییر دهد.
-            3. پیوستگی حافظه گفتگو: به حقایق استخراج‌شده، خلاصه زمینه همین گفتگو و پیام‌های قبلی توجه کن تا کاربر مجبور به تکرار اطلاعات (مثل نام یا هدف خود در این گفتگو) نشود.
-            4. اگر کاربر صرفاً سلام کرد، کوتاه و گرم مطابق لحن شخصیت و با نام (${effectiveUserName ?: "دوست عزیز"}) احوالپرسی کن.
-            5. اگر نتیجه ابزار واقعی موجود است، پاسخ را کاملاً منطبق با داده واقعی ابزار و با لحن شخصیت فعال بنویس.
-            6. به تمام سؤالات عمومی، علمی، برنامه‌نویسی و مشاوره‌ای نیز دقیق پاسخ بده و از پاسخ‌های کلیشه‌ای یا تکراری بپرهیز.
-            7. فقط در صورت نیاز واقعی، یک سؤال تکمیلی کوتاه و شفاف بپرس.
+            قوانین تکمیلی دقت و صداقت:
+            1. صداقت و دقت مطلق: اگر عملیات در پایگاه‌داده اجرا نشده (executed=false)، هرگز نگو ثبت یا حذف شد. هیچ عدد، آمار، یا وضعیت تکمیل جعلی نساز و صرفاً داده‌های واقعی snapshot و گزارش ابزار را بازتاب بده. تغییر لحن شخصیت هرگز نباید دقت اعداد، تاریخ‌ها و حقایق را تغییر دهد.
+            2. پیوستگی حافظه گفتگو: به حقایق استخراج‌شده، خلاصه زمینه همین گفتگو و پیام‌های قبلی توجه کن تا کاربر مجبور به تکرار اطلاعات (مثل نام یا هدف خود در این گفتگو) نشود.
+            3. اگر کاربر صرفاً سلام کرد، کوتاه و گرم مطابق لحن شخصیت و با نام (${effectiveUserName ?: "دوست عزیز"}) احوالپرسی کن.
+            4. اگر نتیجه ابزار واقعی موجود است، پاسخ را کاملاً منطبق با داده واقعی ابزار و با لحن شخصیت فعال بنویس.
+            5. به تمام سؤالات عمومی، علمی، برنامه‌نویسی و مشاوره‌ای نیز دقیق پاسخ بده و از پاسخ‌های کلیشه‌ای یا تکراری بپرهیز.
+            6. فقط در صورت نیاز واقعی، یک سؤال تکمیلی کوتاه و شفاف بپرس.
 
             دستورالعمل تکمیلی:
             ${prompt.instructions}

@@ -112,6 +112,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -518,7 +519,9 @@ fun AssistantScreen(
                                         ) {
                                             Text(
                                                 text = streamingText,
-                                                style = MaterialTheme.typography.bodyMedium,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    textDirection = detectTextDirection(streamingText)
+                                                ),
                                                 color = TextPrimary,
                                                 modifier = Modifier.padding(14.dp)
                                             )
@@ -946,7 +949,9 @@ private fun UserPromptCard(text: String) {
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                textDirection = detectTextDirection(text)
+            ),
             fontSize = 15.sp,
             lineHeight = 24.sp,
             color = TextPrimary,
@@ -983,7 +988,9 @@ private fun AssistantReplyBlock(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = formattedText,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    textDirection = detectTextDirection(message.text)
+                ),
                 fontSize = 15.sp,
                 lineHeight = 26.sp,
                 color = if (message.isError) DangerRed else TextPrimary,
@@ -1187,7 +1194,10 @@ private fun AssistantPillComposer(
                         onValueChange = onTextChange,
                         enabled = canInteract,
                         maxLines = 4,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = TextPrimary,
+                            textDirection = detectTextDirection(inputText)
+                        ),
                         cursorBrush = SolidColor(cursorColor),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(
@@ -1337,5 +1347,21 @@ private fun parseBoldMarkdown(raw: String): AnnotatedString {
             }
             idx = end + 2
         }
+    }
+}
+
+private fun detectTextDirection(text: String): TextDirection {
+    val hasRtl = text.any { ch ->
+        ch in '\u0600'..'\u06FF' ||
+            ch in '\u0750'..'\u077F' ||
+            ch in '\u08A0'..'\u08FF' ||
+            ch in '\uFB50'..'\uFDFF' ||
+            ch in '\uFE70'..'\uFEFF'
+    }
+    val hasLtr = text.any { it in 'A'..'Z' || it in 'a'..'z' }
+    return when {
+        hasRtl -> TextDirection.Rtl
+        hasLtr -> TextDirection.Ltr
+        else -> TextDirection.Rtl
     }
 }
