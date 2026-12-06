@@ -174,7 +174,7 @@ fun OfflineAiSetupScreen(
                         }
 
                         Text(
-                            text = "این مدل فقط یک بار از مخزن رسمی Hugging Face در حافظه خصوصی برنامه دانلود می‌شود و پس از نصب، تمامی گفتگوها و پردازش‌ها به‌صورت ۱۰۰٪ آفلاین روی گوشی اجرا می‌شوند.",
+                            text = "این مدل رسمی (~۲.۵۹ گیگابایت) فقط یک بار از مخزن Hugging Face در حافظه خصوصی برنامه دانلود می‌شود و پس از نصب، تمامی گفتگوها و اجرای ابزارهای برنامه‌ریزی به‌صورت ۱۰۰٪ آفلاین روی گوشی اجرا می‌شوند.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -184,8 +184,8 @@ fun OfflineAiSetupScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             SpecBadge(
-                                label = "فضای آزاد دستگاه",
-                                value = formatBytes(snapshot.availableDiskBytes),
+                                label = "حجم تقریبی / فضای آزاد",
+                                value = "${formatBytes(snapshot.expectedSizeBytes)} • آزاد: ${formatBytes(snapshot.availableDiskBytes)}",
                                 modifier = Modifier.weight(1f)
                             )
                             SpecBadge(
@@ -646,7 +646,7 @@ fun OfflineAiSetupScreen(
     if (showDeleteConfirm) {
         ConfirmDeleteDialog(
             title = "حذف مدل آفلاین",
-            message = "فایل مدل Gemma 3 1B IT از حافظه خصوصی برنامه حذف می‌شود و تا زمان دانلود مجدد، گفتگوی عمومی آفلاین غیرفعال خواهد شد. ادامه می‌دهید؟",
+            message = "فایل مدل Gemma 4 E2B-it (~۲.۵۹ گیگابایت) از حافظه خصوصی برنامه حذف می‌شود و تا زمان دانلود مجدد، گفتگوی عمومی آفلاین غیرفعال خواهد شد. ادامه می‌دهید؟",
             onConfirm = {
                 inMemoryToken = ""
                 onDeleteModel()

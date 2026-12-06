@@ -2,7 +2,7 @@ package com.example.domain.assistant
 
 /**
  * Repeatable on-device evaluation harness for verifying real model behavior
- * (e.g., Gemma 3 1B IT via LiteRT-LM on actual Android hardware).
+ * (e.g., Gemma 4 E2B-it via LiteRT-LM on actual Android hardware).
  *
  * Strictly separated from unit/Robolectric FakeAiProvider tests:
  * runs ONLY against a real ready LocalLLMEngine / AIProvider and records actual outputs

@@ -1,6 +1,7 @@
 package com.example.domain.assistant
 
 import com.example.data.preferences.AssistantPersonality
+import com.example.domain.assistant.action.LiteRtToolExecutor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -35,9 +36,25 @@ class ResponseGenerator(
         return localProvider.generateReplyStream(liteRtRequest)
     }
 
+    fun generateStreamWithTools(
+        prompt: AssistantPromptInput,
+        toolExecutor: LiteRtToolExecutor? = null
+    ): Flow<LocalStreamEvent> {
+        val localProvider = aiProvider as? LocalLiteRtAiProvider ?: return emptyFlow()
+        if (!localProvider.isConfigured) return emptyFlow()
+        val displayName = resolveDisplayName(prompt.context.userName)
+        val liteRtRequest = promptManager.buildLiteRtRequest(
+            prompt = prompt,
+            displayName = displayName,
+            enableNativeTools = toolExecutor != null && prompt.toolResult == null
+        )
+        return localProvider.generateStreamWithTools(liteRtRequest, toolExecutor)
+    }
+
     suspend fun generate(
         prompt: AssistantPromptInput,
-        isServiceAvailable: Boolean
+        isServiceAvailable: Boolean,
+        toolExecutor: LiteRtToolExecutor? = null
     ): ResponseGenerationOutcome {
         val displayName = resolveDisplayName(prompt.context.userName)
         val tool = prompt.toolResult
@@ -80,9 +97,9 @@ class ResponseGenerator(
             )
         }
 
-        // When backed by on-device Gemma 3 1B IT and a verified deterministic tool already ran
+        // When backed by on-device Gemma 4 E2B-it and a verified deterministic tool already ran
         // (e.g., Reminder CRUD / Task CRUD / DB Plan with confirmation), return the verified tool
-        // summary directly with personality styling so 1B never alters IDs, dates, or times.
+        // summary directly with personality styling so factual IDs, dates, or times are never altered.
         if (aiProvider is LocalLiteRtAiProvider &&
             tool != null &&
             tool.summaryText.isNotBlank() &&
@@ -104,15 +121,24 @@ class ResponseGenerator(
             promptManager.buildConversationPrompt(prompt, displayName)
         }
         val liteRtRequest = if (aiProvider is LocalLiteRtAiProvider) {
-            promptManager.buildLiteRtRequest(prompt, displayName)
+            promptManager.buildLiteRtRequest(
+                prompt = prompt,
+                displayName = displayName,
+                enableNativeTools = toolExecutor != null && tool == null
+            )
         } else null
 
         try {
+            var nativeExecutedTool: ToolExecutionResult? = null
             val result = if (aiProvider is LocalLiteRtAiProvider && liteRtRequest != null) {
                 if (aiEngine != null) {
-                    aiEngine.generateReply(liteRtRequest)
+                    val outcome = aiEngine.generateReplyWithTools(liteRtRequest, toolExecutor)
+                    nativeExecutedTool = outcome.executedToolResult
+                    outcome.execution
                 } else {
-                    when (val rawResult = aiProvider.generateReplyDetailed(liteRtRequest)) {
+                    val outcome = aiProvider.generateReplyDetailed(liteRtRequest, toolExecutor)
+                    nativeExecutedTool = outcome.executedToolResult
+                    when (val rawResult = outcome.inference) {
                         is AiInferenceResult.Success -> AiExecutionResult.Success(rawResult.text)
                         else -> AiExecutionResult.Failure(
                             errorHandler.mapInferenceResult(rawResult, aiProvider.providerName)
@@ -130,23 +156,48 @@ class ResponseGenerator(
                 }
             }
 
+            if (nativeExecutedTool?.pendingConfirmationType != null) {
+                val confirmText = applyDeterministicPersonalityTone(
+                    coreSummary = nativeExecutedTool.summaryText,
+                    personality = prompt.personality,
+                    hasPendingConfirmation = true
+                )
+                return ResponseGenerationOutcome(
+                    text = confirmText,
+                    isRemoteSuccess = false,
+                    isError = false,
+                    executedToolResult = nativeExecutedTool
+                )
+            }
+
             when (result) {
                 is AiExecutionResult.Success -> {
-                    val validated = validate(result.text, prompt)
+                    val effectivePrompt = if (nativeExecutedTool != null && prompt.toolResult == null) {
+                        prompt.copy(toolResult = nativeExecutedTool)
+                    } else {
+                        prompt
+                    }
+                    val validated = validate(result.text, effectivePrompt)
                     if (validated.isNotBlank()) {
-                        return ResponseGenerationOutcome(text = validated, isRemoteSuccess = true)
+                        return ResponseGenerationOutcome(
+                            text = validated,
+                            isRemoteSuccess = true,
+                            executedToolResult = nativeExecutedTool
+                        )
                     }
                 }
                 is AiExecutionResult.Failure -> {
-                    if (tool != null && tool.summaryText.isNotBlank()) {
+                    val activeTool = nativeExecutedTool ?: tool
+                    if (activeTool != null && activeTool.summaryText.isNotBlank()) {
                         return ResponseGenerationOutcome(
                             text = applyDeterministicPersonalityTone(
-                                coreSummary = tool.summaryText,
+                                coreSummary = activeTool.summaryText,
                                 personality = prompt.personality,
-                                hasPendingConfirmation = tool.pendingConfirmationType != null
+                                hasPendingConfirmation = activeTool.pendingConfirmationType != null
                             ),
                             isRemoteSuccess = false,
-                            isError = false
+                            isError = false,
+                            executedToolResult = nativeExecutedTool
                         )
                     }
                     return ResponseGenerationOutcome(

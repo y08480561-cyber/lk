@@ -2,6 +2,7 @@ package com.example.domain.assistant
 
 import android.util.Log
 import com.example.data.local.entity.AssistantMessageEntity
+import com.example.domain.assistant.action.PersianNumberAndDateParser
 import com.example.utilities.JalaliCalendar
 import com.example.utilities.PersianTextUtils
 import kotlinx.coroutines.CancellationException
@@ -224,12 +225,22 @@ class IntentDetectionEngine(
             s.contains("مطالعه") || lower.contains("reading")
 
         return when {
+            // Session history clearing (sensitive, confirmation required)
+            (s.contains("تاریخچه") || s.contains("پیام ها") || s.contains("پیام‌ها")) &&
+                (s.contains("پاک") || s.contains("حذف")) &&
+                (s.contains("گفتگو") || s.contains("چت") || s.contains("جلسه") || s.contains("مکالمه")) ->
+                DetectedIntent("MEMORY_ACTION", true, "CLEAR_SESSION_HISTORY", isSensitive = true, detectedLanguage = lang)
+
             hasDeleteVerb && (s.contains("یادآور") || lower.contains("reminder")) ->
                 DetectedIntent("REMINDER_ACTION", true, "DELETE_REMINDER", isSensitive = true, detectedLanguage = lang)
             hasDeleteVerb && (s.contains("هدف") || lower.contains("goal")) ->
                 DetectedIntent("GOAL_ACTION", true, "DELETE_GOAL", isSensitive = true, detectedLanguage = lang)
             hasDeleteVerb && (s.contains("عادت") || lower.contains("habit")) ->
                 DetectedIntent("HABIT_ACTION", true, "DELETE_HABIT", isSensitive = true, detectedLanguage = lang)
+            hasDeleteVerb && (s.contains("روتین") || lower.contains("routine")) ->
+                DetectedIntent("ROUTINE_ACTION", true, "DELETE_ROUTINE", isSensitive = true, detectedLanguage = lang)
+            hasDeleteVerb && (s.contains("یادداشت") || lower.contains("note")) ->
+                DetectedIntent("NOTE_ACTION", true, "DELETE_NOTE", isSensitive = true, detectedLanguage = lang)
             hasDeleteVerb && hasTaskEntity ->
                 DetectedIntent("TASK_ACTION", true, "DELETE_TASK", isSensitive = true, detectedLanguage = lang)
 
@@ -247,6 +258,89 @@ class IntentDetectionEngine(
             s.contains("مرور هفت") || (s.contains("گزارش") && s.contains("هفته")) || lower.contains("weekly review") || lower.contains("weekly report") ->
                 DetectedIntent("WEEKLY_REVIEW", true, "WEEKLY_REVIEW", detectedLanguage = lang)
 
+            // Dashboard Stats & Categories
+            (s.contains("آمار") && (s.contains("داشبورد") || s.contains("کلی") || s.contains("من") || s.contains("عملکرد") || s.contains("چطوره"))) ||
+                lower.contains("dashboard stats") ->
+                DetectedIntent("STATS_QUERY", true, "GET_DASHBOARD_STATS", detectedLanguage = lang)
+            (s.contains("دسته بندی") || s.contains("دسته‌بندی")) && (s.contains("نشون") || s.contains("لیست") || s.contains("نمایش") || s.contains("بگو")) ->
+                DetectedIntent("CATEGORY_QUERY", true, "LIST_CATEGORIES", detectedLanguage = lang)
+
+            // Profile & Safe Settings
+            ((s.contains("اسم") || s.contains("نام") || s.contains("پروفایل")) && (s.contains("بذار") || s.contains("بگذار") || s.contains("تغییر") || s.contains("ویرایش"))) ->
+                DetectedIntent("PROFILE_ACTION", true, "UPDATE_USER_PROFILE", detectedLanguage = lang)
+            (s.contains("پروفایل") && (s.contains("نشون") || s.contains("چیه") || s.contains("بگو"))) ->
+                DetectedIntent("PROFILE_ACTION", true, "GET_USER_PROFILE", detectedLanguage = lang)
+            ((s.contains("اعداد فارسی") || s.contains("ارقام فارسی") || s.contains("تنظیمات") || s.contains("شخصیت دستیار") || s.contains("لحن دستیار")) &&
+                (s.contains("فعال") || s.contains("غیرفعال") || s.contains("خاموش") || s.contains("تغییر") || s.contains("بذار"))) ->
+                DetectedIntent("SETTINGS_ACTION", true, "UPDATE_APP_SETTINGS", detectedLanguage = lang)
+            (s.contains("تنظیمات") && (s.contains("نشون") || s.contains("چیه") || s.contains("وضعیت"))) ->
+                DetectedIntent("SETTINGS_ACTION", true, "GET_APP_SETTINGS", detectedLanguage = lang)
+
+            // Notes
+            (s.contains("یادداشت") || lower.contains("note")) &&
+                (s.contains("بگرد") || s.contains("جستجو") || s.contains("پیدا") || lower.contains("search")) ->
+                DetectedIntent("NOTE_ACTION", true, "SEARCH_NOTES", detectedLanguage = lang)
+            (s.contains("یادداشت") || lower.contains("notes")) &&
+                (s.contains("نشون") || s.contains("نشان") || s.contains("لیست") || s.contains("چیا") || s.contains("بگو") || lower.contains("list")) ->
+                DetectedIntent("NOTE_ACTION", true, "LIST_NOTES", detectedLanguage = lang)
+            (s.contains("یادداشت") && (s.contains("ویرایش") || s.contains("تغییر"))) ->
+                DetectedIntent("NOTE_ACTION", true, "EDIT_NOTE", detectedLanguage = lang)
+            (s.contains("یادداشت") || s.contains("برای بعد نگه دار") || s.contains("به عنوان یادداشت") || lower.contains("create note")) ->
+                DetectedIntent("NOTE_ACTION", true, "CREATE_NOTE", detectedLanguage = lang)
+
+            // Routines
+            (s.contains("روتین") || lower.contains("routine")) &&
+                (s.contains("انجام") || s.contains("تیک") || s.contains("تکمیل")) ->
+                DetectedIntent("ROUTINE_ACTION", true, "COMPLETE_ROUTINE_STEP", detectedLanguage = lang)
+            (s.contains("روتین") || lower.contains("routine")) &&
+                (s.contains("بساز") || s.contains("ثبت") || s.contains("ایجاد") || s.contains("جدید") || s.contains("اضافه")) ->
+                DetectedIntent("ROUTINE_ACTION", true, "CREATE_ROUTINE", detectedLanguage = lang)
+            (s.contains("روتین") || lower.contains("routine")) ->
+                DetectedIntent("ROUTINE_ACTION", true, "LIST_ROUTINES", detectedLanguage = lang)
+
+            // Goals full operations (ordered from specific -> general)
+            (s.contains("هدف") || lower.contains("goal")) &&
+                (s.contains("عقب") || s.contains("تأخیر") || s.contains("تاخیر")) || lower.contains("delayed goal") ->
+                DetectedIntent("GOAL_ACTION", true, "CHECK_DELAYED_GOALS", detectedLanguage = lang)
+
+            (s.contains("هدف") || lower.contains("goal")) &&
+                (s.contains("جستجو") || s.contains("بگرد") || s.contains("پیدا")) ->
+                DetectedIntent("GOAL_ACTION", true, "SEARCH_GOALS", detectedLanguage = lang)
+
+            (s.contains("تقسیم") || s.contains("خرد کن") || s.contains("مراحل هدف") || lower.contains("split goal")) &&
+                (s.contains("هدف") || lower.contains("goal")) ->
+                DetectedIntent("GOAL_ACTION", true, "SPLIT_GOAL", detectedLanguage = lang)
+
+            (s.contains("هدف") || lower.contains("goal")) &&
+                (s.contains("خلاصه") || s.contains("وضعیت کلی")) ->
+                DetectedIntent("GOAL_ACTION", true, "SUMMARIZE_GOALS", detectedLanguage = lang)
+
+            (s.contains("هدف") || lower.contains("goal")) &&
+                (s.contains("تکمیل") || s.contains("کامل شد") || s.contains("انجام شد") || s.contains("رسیدم")) ->
+                DetectedIntent("GOAL_ACTION", true, "COMPLETE_GOAL", detectedLanguage = lang)
+
+            (s.contains("هدف") || activeTopic.contains("هدف") || hasRecentGoalContext(recentHistory)) &&
+                ((s.contains("اضافه کن") && PersianNumberAndDateParser.parseNumericTarget(raw) != null) ||
+                    ((s.contains("پیشرفت") || s.contains("پس انداز") || s.contains("پس‌انداز")) &&
+                        (s.contains("ثبت کن") || s.contains("کردم") || s.contains("برسون") || s.contains("درصد")))) &&
+                !PersianNumberAndDateParser.isExplicitGoalSaveCommand(raw) ->
+                DetectedIntent("GOAL_ACTION", true, "UPDATE_GOAL_PROGRESS", detectedLanguage = lang)
+
+            (s.contains("هدف") || activeTopic.contains("هدف") || hasRecentGoalContext(recentHistory)) &&
+                (s.contains("تغییر بده") || s.contains("تغییر کن") || s.contains("ویرایش") ||
+                    s.contains("عوض کن") || s.contains("تمدید") || s.contains("به ") && s.contains("تغییر")) &&
+                !s.contains("یادآور") && !hasTaskEntity ->
+                DetectedIntent("GOAL_ACTION", true, "UPDATE_GOAL", detectedLanguage = lang)
+
+            isGoalListRequest(s, lower) ->
+                DetectedIntent("GOAL_ACTION", true, "LIST_GOALS", detectedLanguage = lang)
+
+            isGoalDetailFollowUp(s, activeTopic, recentHistory) ->
+                DetectedIntent("GOAL_ACTION", true, "GET_GOAL_DETAIL", detectedLanguage = lang)
+
+            hasGoalCreationCue(raw, s, lower) ->
+                DetectedIntent("GOAL_ACTION", true, "CREATE_GOAL", detectedLanguage = lang)
+
             (s.contains("اولویت") && (s.contains("بالا") || s.contains("مهم"))) ||
                 lower.contains("highest priority") || lower.contains("high priority") || lower.contains("priority tasks") ->
                 DetectedIntent("TASK_ACTION", true, "QUERY_HIGH_PRIORITY", detectedLanguage = lang)
@@ -255,9 +349,6 @@ class IntentDetectionEngine(
                 (s.contains("بگرد") || s.contains("جستجو") || s.contains("پیدا") || s.contains("چی یادت"))) ||
                 lower.contains("search memory") || lower.contains("what do you remember") ->
                 DetectedIntent("MEMORY_ACTION", true, "SEARCH_MEMORY", detectedLanguage = lang)
-
-            (s.contains("هدف") && (s.contains("عقب") || s.contains("تأخیر") || s.contains("تاخیر"))) || lower.contains("delayed goal") ->
-                DetectedIntent("GOAL_ACTION", true, "CHECK_DELAYED_GOALS", detectedLanguage = lang)
 
             s.contains("برنامه بلندمدت") || s.contains("بلند مدت") || lower.contains("long term plan") || lower.contains("long-term plan") ->
                 DetectedIntent("PLANNING", true, "LONG_TERM_PLAN", detectedLanguage = lang)
@@ -279,9 +370,9 @@ class IntentDetectionEngine(
             s.contains("تحلیل عادت") || s.contains("استمرار عادت") || s.contains("وضعیت عادت") || lower.contains("habit report") ->
                 DetectedIntent("HABIT_ACTION", true, "HABIT_REPORT", detectedLanguage = lang)
 
-            (s.contains("تقسیم") || s.contains("خرد کن") || s.contains("مراحل هدف") || lower.contains("split goal")) &&
-                (s.contains("هدف") || lower.contains("goal")) ->
-                DetectedIntent("GOAL_ACTION", true, "SPLIT_GOAL", detectedLanguage = lang)
+            (s.contains("عادت") || lower.contains("habits")) &&
+                (s.contains("نشون") || s.contains("نشان") || s.contains("لیست") || s.contains("چیا") || lower.contains("list")) ->
+                DetectedIntent("HABIT_ACTION", true, "LIST_HABITS", detectedLanguage = lang)
 
             isPlannerSummaryOrAnalysisRequest(s) ->
                 DetectedIntent("RECOMMENDATION_QUERY", true, "QUERY_SUMMARY", detectedLanguage = lang)
@@ -289,14 +380,15 @@ class IntentDetectionEngine(
             s.contains("انجام نشده") || s.contains("باقیمانده") || s.contains("کارهای عقب") || s.contains("ناتمام") || lower.contains("unfinished") ->
                 DetectedIntent("TASK_ACTION", true, "QUERY_UNFINISHED", detectedLanguage = lang)
 
+            (s.contains("کار") || s.contains("وظیفه") || s.contains("فعالیت") || lower.contains("tasks")) &&
+                (s.contains("نشون") || s.contains("نشان") || s.contains("لیست") || s.contains("بگو") || lower.contains("list")) ->
+                DetectedIntent("TASK_ACTION", true, "LIST_TASKS", detectedLanguage = lang)
+
             (s.contains("این هفته") && (s.contains("برنامه") || s.contains("بچین"))) || lower.contains("weekly plan") ->
                 DetectedIntent("PLANNING", true, "WEEKLY_PLAN", detectedLanguage = lang)
 
             hasTaskCreationCue(s) ->
                 DetectedIntent("TASK_ACTION", true, "CREATE_TASK", detectedLanguage = lang)
-
-            hasGoalCreationCue(s, lower) ->
-                DetectedIntent("GOAL_ACTION", true, "CREATE_GOAL", detectedLanguage = lang)
 
             hasHabitCreationCue(s, lower) ->
                 DetectedIntent("HABIT_ACTION", true, "CREATE_HABIT", detectedLanguage = lang)
@@ -434,16 +526,52 @@ class IntentDetectionEngine(
 
     private fun hasExplicitPlannerCommand(s: String): Boolean {
         return s.contains("ثبت کار") || s.contains("افزودن کار") || s.contains("ثبت هدف") ||
-            s.contains("ساخت هدف") || s.contains("ثبت عادت") || s.contains("ساخت عادت") ||
+            s.contains("ساخت هدف") || s.contains("به عنوان هدف") || s.contains("هدف ذخیره") ||
+            s.contains("ثبت عادت") || s.contains("ساخت عادت") ||
             s.contains("تیک بزن") || s.contains("برنامه روزانه") || s.contains("برنامه امروز") ||
-            s.contains("مرور صبح") || s.contains("مرور شب") || s.contains("مرور هفت")
+            s.contains("مرور صبح") || s.contains("مرور شب") || s.contains("مرور هفت") ||
+            s.contains("یادداشت کن") || s.contains("برای بعد نگه دار")
     }
 
-    private fun hasGoalCreationCue(s: String, lower: String): Boolean {
+    private fun hasGoalCreationCue(raw: String, s: String, lower: String): Boolean {
         if (s.contains("فروشگاه") || s.contains("سایت") || s.contains("پروژه")) return false
+        if (PersianNumberAndDateParser.isExplicitGoalSaveCommand(raw)) return true
         return s.startsWith("هدف") || s.contains("ساخت هدف") || s.contains("هدف جدید") ||
             s.contains("ثبت هدف") || lower.contains("create goal") ||
             (s.contains("هدف") && (s.contains("بساز") || s.contains("بذار") || s.contains("اضافه کن") || s.contains("می‌خواهم") || s.contains("میخواهم")))
+    }
+
+    private fun isGoalListRequest(s: String, lower: String): Boolean {
+        val mentionsGoals = s.contains("هدفهام") || s.contains("هدف هام") || s.contains("اهدافم") ||
+            s.contains("هدف‌هایم") || s.contains("هدف هایم") || s.contains("اهداف") || s.contains("لیست هدف") ||
+            lower.contains("my goals") || lower.contains("list goals") || lower.contains("show goals")
+        if (!mentionsGoals) return false
+        val hasDisplayVerb = s.contains("نشون") || s.contains("نشان") || s.contains("بگو") ||
+            s.contains("لیست") || s.contains("چیا") || s.contains("چیست") || s.contains("چندتا") ||
+            lower.contains("show") || lower.contains("list")
+        return hasDisplayVerb || s == "هدفهام" || s == "اهدافم" || s == "اهداف"
+    }
+
+    private fun isGoalDetailFollowUp(
+        s: String,
+        activeTopic: String,
+        recentHistory: List<AssistantMessageEntity>
+    ): Boolean {
+        if (s.contains("جزئیات هدف") || (s.contains("هدف") && (s.contains("جزئیات") || s.contains("چقدر مونده") || s.contains("چند روزش")))) {
+            return true
+        }
+        val hasGoalCtx = activeTopic.contains("هدف") || hasRecentGoalContext(recentHistory)
+        if (!hasGoalCtx) return false
+        return s.contains("چند روزش") || s.contains("چقدر مونده") || s.contains("بقیه‌اش") ||
+            s.contains("بقیش") || s.contains("چقدرش مونده")
+    }
+
+    private fun hasRecentGoalContext(recentHistory: List<AssistantMessageEntity>): Boolean {
+        return recentHistory.takeLast(4).any {
+            it.actionModule == "GOALS" ||
+                it.actionTag?.contains("GOAL") == true ||
+                it.text.contains("هدف")
+        }
     }
 
     private fun hasHabitCreationCue(s: String, lower: String): Boolean {
@@ -527,14 +655,16 @@ class IntentDetectionEngine(
         }
         val lower = s.lowercase()
         val plannerCues = listOf(
-            "هدف", "وظیفه", "فعالیت", "عادت", "روتین",
+            "هدف", "اهداف", "وظیفه", "فعالیت", "عادت", "روتین", "یادداشت",
             "کار جدید", "ثبت کار", "افزودن کار", "کارهای امروز", "کارهای عقب", "کارهای من",
             "انجام نشده", "باقیمانده", "ناتمام", "زمان‌بندی", "بچین", "قرار بده",
             "تغییر ساعت", "تیک بزن", "جابجا", "پیشنهاد بهبود",
             "مرور", "صبحگاهی", "شبانه", "هفتگی", "بلندمدت", "اولویت", "منتقل",
             "یادآور", "یادآوری", "یادم بنداز", "الارم", "آلارم",
+            "آمار", "دسته بندی", "دسته‌بندی", "پروفایل", "تنظیمات", "اعداد فارسی",
+            "تاریخچه گفتگو", "تاریخچه این گفتگو", "برای بعد نگه دار",
             "برنامه روزانه", "برنامه امروز", "برنامه فردا", "برنامه سبک", "این هفته",
-            "goal", "task", "habit", "schedule", "remind", "reminder", "daily plan", "weekly plan",
+            "goal", "task", "habit", "routine", "note", "schedule", "remind", "reminder", "daily plan", "weekly plan",
             "add ", "move ", "mark ", "unfinished", "priority", "morning",
             "evening", "weekly", "long term", "delayed", "search memory", "what do you remember", "reschedule"
         )
@@ -542,13 +672,18 @@ class IntentDetectionEngine(
 
         if (isPlannerSummaryOrAnalysisRequest(s)) return true
         if ((s.contains("حذف") || s.contains("پاک کن") || lower.contains("delete") || lower.contains("remove")) &&
-            (s.contains("کار") || s.contains("برنامه") || s.contains("تسک"))) {
+            (s.contains("کار") || s.contains("برنامه") || s.contains("تسک") || s.contains("گفتگو") || s.contains("تاریخچه"))) {
             return true
         }
         if ((s.contains("حافظه") && (s.contains("بگرد") || s.contains("جستجو") || s.contains("پیدا") || s.contains("چی یادت")))) {
             return true
         }
-        if ((s.contains("ویرایش") || s.contains("تغییر بده")) && (s.contains("کار") || s.contains("برنامه") || s.contains("ساعت"))) {
+        if ((s.contains("ویرایش") || s.contains("تغییر بده") || s.contains("عوض کن")) &&
+            (s.contains("کار") || s.contains("برنامه") || s.contains("ساعت") || s.contains("اسم") || s.contains("نام"))) {
+            return true
+        }
+        if (isGoalDetailFollowUp(s, activeTopic, recentHistory)) return true
+        if (hasRecentGoalContext(recentHistory) && (s.contains("تغییر بده") || s.contains("اضافه کن") || s.contains("پس انداز") || s.contains("پس‌انداز"))) {
             return true
         }
         if (hasTaskCreationCue(s)) return true

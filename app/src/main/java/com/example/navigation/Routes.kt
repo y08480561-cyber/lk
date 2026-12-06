@@ -21,6 +21,7 @@ object Routes {
     const val CATEGORIES = "categories"
     const val THEME_CUSTOMIZATION = "theme_customization"
     const val SETTINGS = "settings"
+    const val GUIDE = "guide"
     const val ABOUT = "about"
 
     fun goalForm(goalId: Long? = null): String =

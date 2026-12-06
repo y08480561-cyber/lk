@@ -1,7 +1,15 @@
 package com.example.domain.assistant
 
+import android.content.Context
 import com.example.data.local.entity.AssistantMessageEntity
 import com.example.data.preferences.AssistantPersonality
+import com.example.data.preferences.UserPreferencesRepository
+import com.example.data.repository.PlannerRepository
+import com.example.domain.assistant.action.AssistantCapabilityRegistry
+import com.example.domain.assistant.action.LiteRtToolExecutor
+import com.example.domain.assistant.action.LiteRtToolInvocationResult
+import com.example.domain.assistant.action.Tak1ActionEngine
+import com.example.domain.assistant.action.Tak1LiteRtToolBridge
 import com.example.utilities.PersianTextUtils
 import com.example.utilities.ServiceAvailabilityProvider
 import kotlinx.coroutines.CancellationException
@@ -23,8 +31,28 @@ class ConversationEngine(
     private val availabilityProvider: ServiceAvailabilityProvider? = null,
     private val personalityProvider: (() -> AssistantPersonality)? = null,
     val toolRouter: ToolRouter? = null,
-    private val localLLMEngine: LocalLLMEngine? = null
+    private val localLLMEngine: LocalLLMEngine? = null,
+    repository: PlannerRepository? = null,
+    preferencesRepository: UserPreferencesRepository? = null,
+    appContext: Context? = null,
+    tak1ActionEngine: Tak1ActionEngine? = null
 ) {
+    private val resolvedActionEngine: Tak1ActionEngine? = tak1ActionEngine ?: repository?.let { repo ->
+        Tak1ActionEngine(
+            repository = repo,
+            goalEngine = goalEngine,
+            taskEngine = taskEngine,
+            habitEngine = habitEngine,
+            planningEngine = planningEngine,
+            dailyReviewEngine = dailyReviewEngine,
+            weeklyReviewEngine = weeklyReviewEngine,
+            recommendationEngine = recommendationEngine,
+            memoryManager = memoryManager,
+            toolRouter = toolRouter,
+            preferencesRepository = preferencesRepository,
+            appContext = appContext
+        )
+    }
 
     suspend fun processMessage(
         userMessage: String,
@@ -96,25 +124,57 @@ class ConversationEngine(
             personality = personality
         )
 
+        val nativeToolExecutor = if (executionResult == null && resolvedActionEngine != null) {
+            buildNativeToolExecutor(cleanInput, context, effectiveIdempotencyKey)
+        } else {
+            null
+        }
+
         // 5. Generate & Validate Response (stream incrementally when backed by LocalLiteRtAiProvider)
         var outcome: ResponseGenerationOutcome? = null
         if (onStreamingChunk != null && responseGenerator.canStream(prompt, isServiceReady)) {
             try {
                 val acc = StringBuilder()
-                responseGenerator.generateStream(prompt).collect { chunk ->
-                    if (chunk.isNotEmpty()) {
-                        acc.append(chunk)
-                        val displayStream = acc.toString().trimStart()
-                        if (displayStream.isNotEmpty()) {
-                            onStreamingChunk(displayStream)
+                var completedEvent: LocalStreamEvent.Completed? = null
+                responseGenerator.generateStreamWithTools(prompt, nativeToolExecutor).collect { event ->
+                    when (event) {
+                        is LocalStreamEvent.TextChunk -> {
+                            if (event.delta.isNotEmpty()) {
+                                acc.append(event.delta)
+                                val displayStream = acc.toString().trimStart()
+                                if (displayStream.isNotEmpty()) {
+                                    onStreamingChunk(displayStream)
+                                }
+                            }
+                        }
+                        is LocalStreamEvent.ToolExecuted -> {
+                            executionResult = event.result
+                        }
+                        is LocalStreamEvent.Completed -> {
+                            completedEvent = event
+                            if (event.toolResult != null && executionResult == null) {
+                                executionResult = event.toolResult
+                            }
                         }
                     }
                 }
-                val streamedRaw = acc.toString().trim()
-                if (streamedRaw.isNotEmpty()) {
-                    val parsedCall = toolRouter?.parseToolCallFromJson(streamedRaw)
+                val streamedRaw = (completedEvent?.finalText?.takeIf { it.isNotBlank() } ?: acc.toString()).trim()
+                if (executionResult?.pendingConfirmationType != null) {
+                    val styledConfirm = responseGenerator.applyDeterministicPersonalityTone(
+                        coreSummary = executionResult.summaryText,
+                        personality = personality,
+                        hasPendingConfirmation = true
+                    )
+                    outcome = ResponseGenerationOutcome(
+                        text = styledConfirm,
+                        isRemoteSuccess = false,
+                        isError = false,
+                        executedToolResult = executionResult
+                    )
+                } else if (streamedRaw.isNotEmpty()) {
+                    val parsedCall = if (executionResult == null) toolRouter?.parseToolCallFromJson(streamedRaw) else null
                     if (parsedCall != null) {
-                        executionResult = toolRouter.executeAction(parsedCall.action, parsedCall.arguments)
+                        executionResult = toolRouter!!.executeAction(parsedCall.action, parsedCall.arguments)
                         val styled = responseGenerator.applyDeterministicPersonalityTone(
                             coreSummary = executionResult.summaryText,
                             personality = personality,
@@ -122,9 +182,30 @@ class ConversationEngine(
                         )
                         outcome = ResponseGenerationOutcome(text = styled, isRemoteSuccess = false, isError = false)
                     } else {
-                        val validated = responseGenerator.validate(streamedRaw, prompt)
+                        val effectivePrompt = if (executionResult != null && prompt.toolResult == null) {
+                            prompt.copy(toolResult = executionResult)
+                        } else {
+                            prompt
+                        }
+                        val validated = responseGenerator.validate(streamedRaw, effectivePrompt)
                         if (validated.isNotBlank()) {
-                            outcome = ResponseGenerationOutcome(text = validated, isRemoteSuccess = true)
+                            outcome = ResponseGenerationOutcome(
+                                text = validated,
+                                isRemoteSuccess = true,
+                                executedToolResult = executionResult
+                            )
+                        } else if (executionResult != null && executionResult.summaryText.isNotBlank()) {
+                            val styled = responseGenerator.applyDeterministicPersonalityTone(
+                                coreSummary = executionResult.summaryText,
+                                personality = personality,
+                                hasPendingConfirmation = executionResult.pendingConfirmationType != null
+                            )
+                            outcome = ResponseGenerationOutcome(
+                                text = styled,
+                                isRemoteSuccess = false,
+                                isError = false,
+                                executedToolResult = executionResult
+                            )
                         } else {
                             outcome = ResponseGenerationOutcome(
                                 text = if (intent.detectedLanguage == "en") {
@@ -138,6 +219,18 @@ class ConversationEngine(
                             )
                         }
                     }
+                } else if (executionResult != null && executionResult.summaryText.isNotBlank()) {
+                    val styled = responseGenerator.applyDeterministicPersonalityTone(
+                        coreSummary = executionResult.summaryText,
+                        personality = personality,
+                        hasPendingConfirmation = executionResult.pendingConfirmationType != null
+                    )
+                    outcome = ResponseGenerationOutcome(
+                        text = styled,
+                        isRemoteSuccess = false,
+                        isError = false,
+                        executedToolResult = executionResult
+                    )
                 } else {
                     val diag = localLLMEngine?.lastDiagnostic?.value
                     val errText = when (diag?.stopReason) {
@@ -175,7 +268,14 @@ class ConversationEngine(
         }
 
         if (outcome == null) {
-            val generated = responseGenerator.generate(prompt, isServiceAvailable = isServiceReady)
+            val generated = responseGenerator.generate(
+                prompt = prompt,
+                isServiceAvailable = isServiceReady,
+                toolExecutor = nativeToolExecutor
+            )
+            if (executionResult == null && generated.executedToolResult != null) {
+                executionResult = generated.executedToolResult
+            }
             if (executionResult == null && generated.isRemoteSuccess) {
                 val parsedCall = toolRouter?.parseToolCallFromJson(generated.text)
                 if (parsedCall != null) {
@@ -199,16 +299,20 @@ class ConversationEngine(
         val pendingPayload = executionResult?.pendingConfirmationPayload
         val pendingStatus = if (pendingType != null) "PENDING" else null
 
-        // 6. Persist in Session History
+        // 6. Persist in Session History with Smart Action Card metadata
+        val executedTool = executionResult?.takeIf { it.executed }
         return memoryManager.saveAssistantTurn(
             sessionId = sessionId,
             userMessage = if (skipUserMessagePersist) "" else cleanInput,
             answer = finalOutcome.text,
-            actionTag = executionResult?.takeIf { it.executed }?.actionTag,
+            actionTag = executedTool?.actionTag,
             isError = finalOutcome.isError,
             pendingActionType = pendingType,
             pendingActionPayload = pendingPayload,
-            pendingActionStatus = pendingStatus
+            pendingActionStatus = pendingStatus,
+            actionModule = executionResult?.actionModule,
+            actionEntityId = executionResult?.createdEntityId,
+            actionDataJson = executedTool?.actionDataJson
         )
     }
 
@@ -248,6 +352,14 @@ class ConversationEngine(
             "DELETE_TASK" -> taskEngine.confirmDeleteTask(pendingMsg.pendingActionPayload)
             "DELETE_GOAL" -> goalEngine.confirmDeleteGoal(pendingMsg.pendingActionPayload)
             "DELETE_HABIT" -> habitEngine.confirmDeleteHabit(pendingMsg.pendingActionPayload)
+            "DELETE_ROUTINE" -> resolvedActionEngine?.moduleHandlers?.confirmDeleteRoutine(pendingMsg.pendingActionPayload)
+                ?: ToolExecutionResult(false, null, "سرویس مدیریت روتین‌ها در دسترس نیست.")
+            "DELETE_NOTE" -> resolvedActionEngine?.moduleHandlers?.confirmDeleteNote(pendingMsg.pendingActionPayload)
+                ?: ToolExecutionResult(false, null, "سرویس مدیریت یادداشت‌ها در دسترس نیست.")
+            "CLEAR_SESSION_HISTORY" -> resolvedActionEngine?.moduleHandlers?.confirmClearSessionHistory(
+                pendingMsg.pendingActionPayload,
+                sessionId
+            ) ?: ToolExecutionResult(false, null, "سرویس پاک‌سازی تاریخچه در دسترس نیست.")
             "DELETE_REMINDER" -> {
                 val reminderId = pendingMsg.pendingActionPayload
                     ?.let { runCatching { JSONObject(it).optLong("reminderId", -1L) }.getOrNull() }
@@ -290,8 +402,92 @@ class ConversationEngine(
             sessionId = sessionId,
             userMessage = if (recordUserReply) "تأیید" else "",
             answer = result.summaryText,
-            actionTag = result.takeIf { it.executed }?.actionTag
+            actionTag = result.takeIf { it.executed }?.actionTag,
+            actionModule = result.actionModule,
+            actionEntityId = result.createdEntityId,
+            actionDataJson = result.takeIf { it.executed }?.actionDataJson
         )
+    }
+
+    private fun buildNativeToolExecutor(
+        userMessage: String,
+        context: MemoryContext,
+        baseIdempotencyKey: String
+    ): LiteRtToolExecutor? {
+        val engine = resolvedActionEngine ?: return null
+        val lastReferencedGoalId = context.recentConversation
+            .lastOrNull { (it.actionModule == "GOALS" || it.actionTag?.contains("GOAL") == true) && it.actionEntityId != null }
+            ?.actionEntityId
+        return LiteRtToolExecutor { toolName, rawArgs ->
+            val resolved = Tak1LiteRtToolBridge.resolveActionAndParams(toolName, rawArgs)
+            if (resolved == null) {
+                return@LiteRtToolExecutor LiteRtToolInvocationResult(
+                    toolName = toolName,
+                    mappedActionName = toolName,
+                    executionResult = ToolExecutionResult(
+                        executed = false,
+                        actionTag = null,
+                        summaryText = "ابزار «$toolName» در لیست قابلیت‌های مجاز برنامه نیست و اجرا نشد."
+                    )
+                )
+            }
+            val (actionName, params) = resolved
+            if (actionName == "SAVE_MEMORY") {
+                val content = params.optString("memoryContent", params.optString("content", userMessage)).trim()
+                val level = params.optString("memoryLevel", "PREFERENCE").trim().ifBlank { "PREFERENCE" }
+                val res = if (content.isBlank() || memoryManager.containsSensitivePersonalData(content)) {
+                    ToolExecutionResult(
+                        executed = false,
+                        actionTag = null,
+                        summaryText = "موارد حساس یا نامعتبر در حافظه دستیار ذخیره نمی‌شوند."
+                    )
+                } else {
+                    val payload = JSONObject().apply {
+                        put("level", level)
+                        put("content", content)
+                    }.toString()
+                    ToolExecutionResult(
+                        executed = false,
+                        actionTag = null,
+                        summaryText = "آیا مایل هستی این مورد را با رضایت شما در حافظه بلندمدت دستیار ذخیره کنم؟\n\n«$content»",
+                        pendingConfirmationType = "SAVE_MEMORY",
+                        pendingConfirmationPayload = payload
+                    )
+                }
+                return@LiteRtToolExecutor LiteRtToolInvocationResult(toolName, actionName, res)
+            }
+
+            if (!AssistantCapabilityRegistry.isSupported(actionName)) {
+                return@LiteRtToolExecutor LiteRtToolInvocationResult(
+                    toolName = toolName,
+                    mappedActionName = actionName,
+                    executionResult = ToolExecutionResult(
+                        executed = false,
+                        actionTag = null,
+                        summaryText = "عملیات «$actionName» پشتیبانی نمی‌شود."
+                    )
+                )
+            }
+
+            val callKey = "${baseIdempotencyKey}_${actionName}"
+            val dispatched = engine.dispatch(
+                rawAction = actionName,
+                params = params,
+                userMessage = userMessage,
+                context = context,
+                idempotencyKey = callKey,
+                lastReferencedGoalId = lastReferencedGoalId
+            ) ?: ToolExecutionResult(
+                executed = false,
+                actionTag = null,
+                summaryText = "امکان اجرای عملیات «$actionName» وجود نداشت."
+            )
+            LiteRtToolInvocationResult(
+                toolName = toolName,
+                mappedActionName = actionName,
+                executionResult = dispatched
+            )
+        }
     }
 
     private suspend fun executeIntentOnEngines(
@@ -304,6 +500,20 @@ class ConversationEngine(
             return null
         }
         val params = intent.parametersJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val lastReferencedGoalId = context.recentConversation
+            .lastOrNull { (it.actionModule == "GOALS" || it.actionTag?.contains("GOAL") == true) && it.actionEntityId != null }
+            ?.actionEntityId
+
+        if (intent.tool.uppercase() != "SAVE_MEMORY" && resolvedActionEngine != null) {
+            return resolvedActionEngine.dispatch(
+                rawAction = intent.tool,
+                params = params,
+                userMessage = userMessage,
+                context = context,
+                idempotencyKey = idempotencyKey,
+                lastReferencedGoalId = lastReferencedGoalId
+            )
+        }
 
         return when (intent.tool.uppercase()) {
             "CREATE_REMINDER" -> toolRouter?.executeAction(
@@ -329,9 +539,17 @@ class ConversationEngine(
             "HABIT_REPORT" -> habitEngine.analyzeHabitsReport()
             "DELETE_HABIT" -> habitEngine.requestDeleteHabit(params, userMessage)
             "CREATE_GOAL" -> goalEngine.createGoal(params, userMessage, idempotencyKey)
+            "LIST_GOALS" -> goalEngine.listGoals(params)
+            "GET_GOAL_DETAIL" -> goalEngine.getGoalDetail(params, userMessage, lastReferencedGoalId)
+            "SEARCH_GOALS" -> goalEngine.searchGoals(params, userMessage)
+            "UPDATE_GOAL" -> goalEngine.updateGoal(params, userMessage, lastReferencedGoalId)
+            "UPDATE_GOAL_PROGRESS" -> goalEngine.updateGoalProgress(params, userMessage, lastReferencedGoalId)
+            "COMPLETE_GOAL" -> goalEngine.completeGoal(params, userMessage, lastReferencedGoalId)
+            "SUMMARIZE_GOALS" -> goalEngine.summarizeGoals()
             "SPLIT_GOAL" -> goalEngine.splitGoal(params, userMessage)
             "CHECK_DELAYED_GOALS" -> goalEngine.checkDelayedGoalsAndSuggest()
-            "DELETE_GOAL" -> goalEngine.requestDeleteGoal(params, userMessage)
+            "DELETE_GOAL" -> goalEngine.requestDeleteGoal(params, userMessage, lastReferencedGoalId)
+            "LIST_TASKS" -> toolRouter?.executeAction("LIST_TASKS", emptyMap())
             "DAILY_PLAN", "QUERY_SCHEDULE" -> {
                 val isLight = userMessage.contains("سبک")
                 val targetDayOffset = when {

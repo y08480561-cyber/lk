@@ -6,6 +6,8 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
@@ -38,7 +40,9 @@ import com.example.domain.assistant.ResponseGenerator
 import com.example.domain.assistant.TaskManagementEngine
 import com.example.domain.assistant.UnconfiguredAiProvider
 import com.example.domain.assistant.WeeklyReviewEngine
+import com.example.components.PlanYarDrawerSheet
 import com.example.features.assistant.AssistantScreen
+import com.example.features.drawer.AppGuideScreen
 import com.example.ui.theme.PlanYarTheme
 import com.example.utilities.ServiceAvailabilityProvider
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -342,5 +346,83 @@ class ConversationSystemRobolectricTest {
         composeTestRule.onNodeWithText("پیام قبلی من").assertIsDisplayed()
         composeTestRule.onNodeWithText("پاسخ قبلی دستیار").assertIsDisplayed()
         composeTestRule.onNodeWithTag("assistant_input_field").assertIsNotEnabled()
+    }
+
+    @Test
+    fun assistantHeader_removesRedMarkedToolbarControlsAndKeepsRemainingControls() {
+        composeTestRule.setContent {
+            PlanYarTheme {
+                AssistantScreen(
+                    messages = listOf(
+                        AssistantMessageEntity(id = 1L, sessionId = 1L, text = "سلام", isFromUser = true)
+                    ),
+                    isThinking = false,
+                    isSheetMode = true,
+                    isExpanded = false,
+                    onToggleExpand = {},
+                    onSendMessage = {},
+                    onClearHistory = {},
+                    onBack = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("assistant_review_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("assistant_personality_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("assistant_memory_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("assistant_new_chat_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("assistant_sessions_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("subscreen_back_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun navigationDrawer_removesRedMarkedItemsAndKeepsGuideClickable() {
+        var guideClicked = false
+        composeTestRule.setContent {
+            PlanYarTheme {
+                PlanYarDrawerSheet(
+                    userName = "مجتبی",
+                    userBio = "کاربر فعال همراه تک1",
+                    onClose = {},
+                    onUpdateProfile = { _, _ -> },
+                    onOpenRoutines = {},
+                    onOpenAssistant = {},
+                    onOpenOfflineAiSetup = {},
+                    onOpenStats = {},
+                    onOpenCategories = {},
+                    onOpenThemeCustomization = {},
+                    onOpenGuide = { guideClicked = true },
+                    onOpenAbout = {},
+                    onOpenSettings = {},
+                    onExitApp = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("drawer_offline_ai_setup").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("drawer_about").assertDoesNotExist()
+        composeTestRule.onNodeWithText("راه‌اندازی هوش مصنوعی آفلاین").assertDoesNotExist()
+        composeTestRule.onNodeWithText("درباره همراه تک1 و حریم خصوصی").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("drawer_guide")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        assertTrue(guideClicked)
+    }
+
+    @Test
+    fun appGuideScreen_displaysEmptyContentAndWorkingBackButton() {
+        var backClicked = false
+        composeTestRule.setContent {
+            PlanYarTheme {
+                AppGuideScreen(onBack = { backClicked = true })
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("app_guide_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_guide_empty_content").assertIsDisplayed()
+        composeTestRule.onNodeWithText("راهنمای برنامه").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("subscreen_back_button").assertIsDisplayed().performClick()
+        assertTrue(backClicked)
     }
 }

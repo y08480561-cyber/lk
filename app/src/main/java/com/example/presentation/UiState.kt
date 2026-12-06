@@ -63,7 +63,12 @@ data class AssistantUiState(
     val todayMorningReview: DailyReviewEntity? = null,
     val todayEveningReview: DailyReviewEntity? = null,
     val latestWeeklyReview: WeeklyReviewEntity? = null,
-    val memorySearchResults: List<MemorySearchHit> = emptyList()
+    val memorySearchResults: List<MemorySearchHit> = emptyList(),
+    val modelSetupStatus: com.example.domain.assistant.OfflineAiSetupStatus = com.example.domain.assistant.OfflineAiSetupStatus.NOT_DOWNLOADED,
+    val modelDownloadProgress: Int = 0,
+    val modelDownloadedBytes: Long = 0L,
+    val modelTotalBytes: Long = 0L,
+    val activeBackendLabel: String = ""
 )
 
 data class LocalModelTestResult(

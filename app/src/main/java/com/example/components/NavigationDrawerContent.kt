@@ -30,9 +30,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.HelpOutline
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Loop
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -181,12 +179,6 @@ fun PlanYarDrawerSheet(
                 testTag = "drawer_assistant"
             )
             DrawerMenuRow(
-                icon = Icons.Filled.Memory,
-                label = "راه‌اندازی هوش مصنوعی آفلاین",
-                onClick = onOpenOfflineAiSetup,
-                testTag = "drawer_offline_ai_setup"
-            )
-            DrawerMenuRow(
                 icon = Icons.Filled.BarChart,
                 label = "گزارش عملکرد",
                 onClick = onOpenStats,
@@ -209,12 +201,6 @@ fun PlanYarDrawerSheet(
                 label = "راهنمای برنامه",
                 onClick = onOpenGuide,
                 testTag = "drawer_guide"
-            )
-            DrawerMenuRow(
-                icon = Icons.Filled.Info,
-                label = "درباره همراه تک1 و حریم خصوصی",
-                onClick = onOpenAbout,
-                testTag = "drawer_about"
             )
             DrawerMenuRow(
                 icon = Icons.Filled.Settings,

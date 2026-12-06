@@ -3,6 +3,7 @@ package com.example.features.goals
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -59,6 +60,9 @@ import com.example.ui.theme.TextSecondary
 import com.example.utilities.JalaliCalendar
 import com.example.utilities.PersianTextUtils
 
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+
 @Composable
 fun GoalFormScreen(
     existingGoal: GoalEntity?,
@@ -76,7 +80,10 @@ fun GoalFormScreen(
         priority: Int,
         reminderEnabled: Boolean,
         reminderHour: Int,
-        reminderMinute: Int
+        reminderMinute: Int,
+        targetAmount: Double?,
+        currentAmount: Double,
+        amountUnit: String
     ) -> Unit,
     onCancel: () -> Unit
 ) {
@@ -93,6 +100,21 @@ fun GoalFormScreen(
     var selectedStatus by remember { mutableStateOf(existingGoal?.status ?: GoalStatus.ACTIVE.key) }
     var progress by remember { mutableIntStateOf(existingGoal?.progress ?: 0) }
     var priority by remember { mutableIntStateOf(existingGoal?.priority ?: PriorityLevel.MEDIUM.value) }
+    var targetAmountText by remember {
+        mutableStateOf(
+            existingGoal?.targetAmount?.let {
+                if (kotlin.math.abs(it - it.toLong()) < 0.001) it.toLong().toString() else it.toString()
+            } ?: ""
+        )
+    }
+    var currentAmountText by remember {
+        mutableStateOf(
+            existingGoal?.currentAmount?.takeIf { it > 0.0 }?.let {
+                if (kotlin.math.abs(it - it.toLong()) < 0.001) it.toLong().toString() else it.toString()
+            } ?: ""
+        )
+    }
+    var amountUnit by remember { mutableStateOf(existingGoal?.amountUnit ?: "") }
 
     LaunchedEffect(existingGoal?.id) {
         if (existingGoal != null) {
@@ -107,6 +129,13 @@ fun GoalFormScreen(
             selectedStatus = existingGoal.status
             progress = existingGoal.progress
             priority = existingGoal.priority
+            targetAmountText = existingGoal.targetAmount?.let {
+                if (kotlin.math.abs(it - it.toLong()) < 0.001) it.toLong().toString() else it.toString()
+            } ?: ""
+            currentAmountText = existingGoal.currentAmount.takeIf { it > 0.0 }?.let {
+                if (kotlin.math.abs(it - it.toLong()) < 0.001) it.toLong().toString() else it.toString()
+            } ?: ""
+            amountUnit = existingGoal.amountUnit
         }
     }
 
@@ -226,6 +255,35 @@ fun GoalFormScreen(
                             testTag = "goal_description_input"
                         )
 
+                        Text("هدف عددی / مالی (اختیاری)", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                FormOutlinedInput(
+                                    value = targetAmountText,
+                                    onValueChange = { targetAmountText = it },
+                                    label = "مقدار هدف",
+                                    placeholder = "مثلاً 10000000",
+                                    testTag = "goal_target_amount_input"
+                                )
+                            }
+                            Box(modifier = Modifier.weight(0.75f)) {
+                                FormOutlinedInput(
+                                    value = amountUnit,
+                                    onValueChange = { amountUnit = it },
+                                    label = "واحد",
+                                    placeholder = "تومان / صفحه",
+                                    testTag = "goal_amount_unit_input"
+                                )
+                            }
+                        }
+                        FormOutlinedInput(
+                            value = currentAmountText,
+                            onValueChange = { currentAmountText = it },
+                            label = "مقدار فعلی انجام‌شده / پس‌اندازشده",
+                            placeholder = "0",
+                            testTag = "goal_current_amount_input"
+                        )
+
                         Text("وضعیت شروع", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(GoalStatus.ACTIVE, GoalStatus.NOT_STARTED).forEach { st ->
@@ -305,6 +363,21 @@ fun GoalFormScreen(
 
         FormBottomActionBar(
             onSubmit = {
+                val parsedTarget = PersianTextUtils.toEnglishDigits(targetAmountText)
+                    .replace(",", "")
+                    .trim()
+                    .toDoubleOrNull()
+                    ?.takeIf { it > 0.0 }
+                val parsedCurrent = PersianTextUtils.toEnglishDigits(currentAmountText)
+                    .replace(",", "")
+                    .trim()
+                    .toDoubleOrNull()
+                    ?.coerceAtLeast(0.0) ?: 0.0
+                val effectiveProgress = if (parsedTarget != null && parsedTarget > 0.0) {
+                    ((parsedCurrent / parsedTarget) * 100.0).toInt().coerceIn(0, 100)
+                } else {
+                    progress
+                }
                 onSave(
                     existingGoal?.id,
                     title,
@@ -313,11 +386,14 @@ fun GoalFormScreen(
                     startEpochDay,
                     endEpochDay,
                     selectedStatus,
-                    progress,
+                    effectiveProgress,
                     priority,
                     reminderEnabled,
                     reminderHour,
-                    reminderMinute
+                    reminderMinute,
+                    parsedTarget,
+                    parsedCurrent,
+                    amountUnit.trim()
                 )
             },
             onCancel = onCancel

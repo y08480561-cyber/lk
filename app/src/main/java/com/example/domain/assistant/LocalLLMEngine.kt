@@ -1,9 +1,13 @@
 package com.example.domain.assistant
 
+import android.app.ActivityManager
 import android.content.Context
 import android.util.Log
 import com.example.BuildConfig
+import com.example.domain.assistant.action.LiteRtToolExecutor
+import com.example.domain.assistant.action.Tak1LiteRtToolBridge
 import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.BackendType
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
@@ -12,12 +16,16 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.ExperimentalApi
 import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.Modality
 import com.google.ai.edge.litertlm.ModelInfo
 import com.google.ai.edge.litertlm.NoRepeatNgramConfig
 import com.google.ai.edge.litertlm.RepetitionPenaltyConfig
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.ThinkingConfig
+import com.google.ai.edge.litertlm.ToolCall
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +35,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 
@@ -57,14 +66,32 @@ data class ModelLoadResult(
     val backendUsed: String = ""
 )
 
+data class DeviceMemorySnapshot(
+    val availableRamBytes: Long,
+    val totalRamBytes: Long,
+    val isLowMemory: Boolean
+)
+
 data class ModelInspectionSnapshot(
     val maxContextTokens: Int,
     val defaultTemperature: Float?,
     val defaultTopK: Int?,
     val defaultTopP: Float?,
     val supportsFunctionCalling: Boolean,
-    val supportsThinking: Boolean
+    val supportsThinking: Boolean,
+    val supportsGpuBackend: Boolean = false
 )
+
+data class LocalInferenceOutcome(
+    val inference: AiInferenceResult,
+    val executedToolResult: ToolExecutionResult? = null
+)
+
+sealed interface LocalStreamEvent {
+    data class TextChunk(val delta: String) : LocalStreamEvent
+    data class ToolExecuted(val result: ToolExecutionResult) : LocalStreamEvent
+    data class Completed(val finalText: String, val toolResult: ToolExecutionResult?) : LocalStreamEvent
+}
 
 data class GenerationSettings(
     val temperature: Double = LocalLLMEngine.DEFAULT_TEMPERATURE,
@@ -77,7 +104,8 @@ data class GenerationSettings(
     val noRepeatNgramSize: Int = LocalLLMEngine.DEFAULT_NO_REPEAT_NGRAM,
     val noRepeatWindowSize: Int = LocalLLMEngine.DEFAULT_REPETITION_WINDOW,
     val maxOutputTokens: Int = LocalLLMEngine.DEFAULT_MAX_OUTPUT_TOKENS,
-    val seed: Int? = null
+    val seed: Int? = null,
+    val timeoutMs: Long = LocalLLMEngine.DEFAULT_INFERENCE_TIMEOUT_MS
 )
 
 data class GenerationDiagnosticSnapshot(
@@ -130,11 +158,19 @@ data class RepetitionAnalysis(
 
 /**
  * Pure Kotlin output sanitization, role-history normalization, and genuine repetition-loop
- * detection for on-device Gemma 3 1B IT outputs (never invents fake text).
+ * detection for on-device Gemma 4 E2B-it outputs (never invents fake text).
  */
 object LocalOutputQualityGuard {
+    private val THOUGHT_BLOCK_REGEX = Regex(
+        """(<\|thought\|>[\s\S]*?<\|thought\|>|<thought>[\s\S]*?</thought>|<\|channel>\s*thought[\s\S]*?<channel\|>)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val UNCLOSED_THOUGHT_TAIL_REGEX = Regex(
+        """(<\|thought\|>[\s\S]*$|<thought>[\s\S]*$|<\|channel>\s*thought[\s\S]*$)""",
+        RegexOption.IGNORE_CASE
+    )
     private val CONTROL_MARKER_REGEX = Regex(
-        """(<start_of_turn>\s*(user|model|system)?|<end_of_turn>|<bos>|<eos>|<\|endoftext\|>|<\|im_end\|>)""",
+        """(<start_of_turn>\s*(user|model|system|developer)?|<end_of_turn>|<\|turn>\s*(user|model|system|developer)?|<turn\|>|<\|thought\|>|<thought>|</thought>|<\|channel>|<channel\|>|<bos>|<eos>|<\|endoftext\|>|<\|im_end\|>)""",
         RegexOption.IGNORE_CASE
     )
     private val CHAR_LOOP_REGEX = Regex("""(.{14,}?)\1{2,}""")
@@ -142,6 +178,8 @@ object LocalOutputQualityGuard {
     fun sanitizeModelOutput(raw: String): String {
         if (raw.isBlank()) return ""
         return raw
+            .replace(THOUGHT_BLOCK_REGEX, "")
+            .replace(UNCLOSED_THOUGHT_TAIL_REGEX, "")
             .replace(CONTROL_MARKER_REGEX, "")
             .replace(Regex("^\\s*(دستیار|Assistant)\\s*:\\s*"), "")
             .trim()
@@ -149,7 +187,9 @@ object LocalOutputQualityGuard {
 
     fun sanitizeStreamChunk(rawChunk: String, isStartOfStream: Boolean): String {
         if (rawChunk.isEmpty()) return ""
-        var cleaned = rawChunk.replace(CONTROL_MARKER_REGEX, "")
+        var cleaned = rawChunk
+            .replace(THOUGHT_BLOCK_REGEX, "")
+            .replace(CONTROL_MARKER_REGEX, "")
         if (isStartOfStream) {
             cleaned = cleaned
                 .trimStart()
@@ -274,16 +314,20 @@ object LocalOutputQualityGuard {
 
 class LocalLLMEngine(
     private val context: Context,
-    private val minValidSizeBytes: Long = DEFAULT_MIN_VALID_MODEL_BYTES
+    private val minValidSizeBytes: Long = DEFAULT_MIN_VALID_MODEL_BYTES,
+    private val memoryInfoProvider: (() -> DeviceMemorySnapshot?)? = null
 ) {
 
     companion object {
         private const val TAG = "LocalLLMEngine"
-        const val MODEL_ASSET_NAME = "model.litertlm"
-        const val MODEL_FILE_NAME = "model.litertlm"
+        const val MODEL_ASSET_NAME = "gemma-4-E2B-it.litertlm"
+        const val MODEL_FILE_NAME = "gemma-4-E2B-it.litertlm"
         const val DEFAULT_MAX_NUM_TOKENS = 2048
         const val DEFAULT_MIN_VALID_MODEL_BYTES = 1024L
         const val DEFAULT_CPU_THREADS = 4
+        const val MIN_AVAILABLE_RAM_BYTES_FOR_LOAD = 1_100L * 1024L * 1024L
+        const val DEFAULT_INFERENCE_TIMEOUT_MS = 120_000L
+        private const val MAX_TOOL_ROUNDS = 2
 
         const val DEFAULT_TEMPERATURE = 0.65
         const val DEFAULT_TOP_K = 40
@@ -363,6 +407,17 @@ class LocalLLMEngine(
                 return@withLock ModelLoadResult(ModelStatus.ERROR, lastError!!)
             }
 
+            val memSnapshot = queryDeviceMemorySnapshot()
+            if (memSnapshot != null &&
+                memSnapshot.totalRamBytes > 0L &&
+                (memSnapshot.isLowMemory || memSnapshot.availableRamBytes < MIN_AVAILABLE_RAM_BYTES_FOR_LOAD)
+            ) {
+                val availMb = memSnapshot.availableRamBytes / (1024L * 1024L)
+                _statusState.value = ModelStatus.ERROR
+                lastError = "حافظه آزاد RAM دستگاه (${availMb} مگابایت) برای اجرای ایمن مدل Gemma 4 E2B کافی نیست. لطفاً برنامه‌های پس‌زمینه را ببندید و دوباره تلاش کنید."
+                return@withLock ModelLoadResult(ModelStatus.ERROR, lastError!!)
+            }
+
             _statusState.value = ModelStatus.LOADING
             lastError = null
 
@@ -373,10 +428,12 @@ class LocalLLMEngine(
 
             val backendsToTry = when (backendMode) {
                 EngineBackendMode.CPU_SAFE -> listOf("CPU ($DEFAULT_CPU_THREADS threads)" to Backend.CPU(threadCount = DEFAULT_CPU_THREADS))
-                EngineBackendMode.GPU_WITH_CPU_FALLBACK -> listOf(
-                    "GPU" to Backend.GPU(),
-                    "CPU ($DEFAULT_CPU_THREADS threads)" to Backend.CPU(threadCount = DEFAULT_CPU_THREADS)
-                )
+                EngineBackendMode.GPU_WITH_CPU_FALLBACK -> buildList<Pair<String, Backend>> {
+                    if (inspected?.supportsGpuBackend == true) {
+                        add("GPU" to Backend.GPU())
+                    }
+                    add("CPU ($DEFAULT_CPU_THREADS threads)" to Backend.CPU(threadCount = DEFAULT_CPU_THREADS))
+                }
             }
 
             var lastFailure: Throwable? = null
@@ -399,7 +456,7 @@ class LocalLLMEngine(
                     logDebug("Engine initialized: backend=$label, maxContext=$maxContext, inspected=$inspected")
                     return@withLock ModelLoadResult(
                         status = ModelStatus.READY,
-                        message = "مدل آفلاین Gemma 3 1B IT با موفقیت روی $label آماده اجرا شد.",
+                        message = "مدل آفلاین Gemma 4 E2B-it با موفقیت روی $label آماده اجرا شد.",
                         backendUsed = label
                     )
                 } catch (e: CancellationException) {
@@ -409,7 +466,7 @@ class LocalLLMEngine(
                     runCatching { candidateEngine?.close() }
                     engine = null
                     _statusState.value = ModelStatus.ERROR
-                    lastError = "کمبود حافظه RAM هنگام بارگذاری مدل LiteRT-LM. لطفاً برنامه‌های پس‌زمینه را ببندید و دوباره تلاش کنید."
+                    lastError = "کمبود حافظه RAM هنگام بارگذاری مدل Gemma 4 E2B. لطفاً برنامه‌های پس‌زمینه را ببندید و دوباره تلاش کنید."
                     return@withLock ModelLoadResult(ModelStatus.ERROR, lastError!!)
                 } catch (t: Throwable) {
                     runCatching { candidateEngine?.close() }
@@ -425,18 +482,45 @@ class LocalLLMEngine(
         }
     }
 
+    fun queryDeviceMemorySnapshot(): DeviceMemorySnapshot? {
+        memoryInfoProvider?.let { return it() }
+        return runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@runCatching null
+            val info = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            if (info.totalMem <= 0L) null else DeviceMemorySnapshot(
+                availableRamBytes = info.availMem.coerceAtLeast(0L),
+                totalRamBytes = info.totalMem.coerceAtLeast(0L),
+                isLowMemory = info.lowMemory
+            )
+        }.getOrNull()
+    }
+
+    fun unloadForMemoryPressure(reason: String = "موتور برای آزادسازی حافظه سیستم موقتاً متوقف شد.") {
+        if (generationMutex.isLocked) {
+            return
+        }
+        runCatching { engine?.close() }
+        engine = null
+        modelInspection = null
+        lastError = reason
+        _statusState.value = ModelStatus.NOT_INSTALLED
+    }
+
     private fun inspectModelMetadata(modelPath: String): ModelInspectionSnapshot? {
         return runCatching {
             ModelInfo.from(modelPath).use { info ->
                 val llm = info as? ModelInfo.Llm
                 val sampler = runCatching { llm?.defaultSamplerParams() }.getOrNull()
+                val textBackends = runCatching { info.supportedBackends(Modality.TEXT) }.getOrNull().orEmpty()
                 ModelInspectionSnapshot(
                     maxContextTokens = runCatching { info.maxContextTokens() }.getOrDefault(DEFAULT_MAX_NUM_TOKENS),
                     defaultTemperature = sampler?.temperature,
                     defaultTopK = sampler?.topK,
                     defaultTopP = sampler?.topP,
                     supportsFunctionCalling = runCatching { llm?.supportsFunctionCalling() ?: false }.getOrDefault(false),
-                    supportsThinking = runCatching { llm?.supportsThinking() ?: false }.getOrDefault(false)
+                    supportsThinking = runCatching { llm?.supportsThinking() ?: false }.getOrDefault(false),
+                    supportsGpuBackend = BackendType.GPU in textBackends
                 )
             }
         }.getOrNull()
@@ -490,20 +574,28 @@ class LocalLLMEngine(
         return generateDetailed(request, settings)
     }
 
-    @OptIn(ExperimentalApi::class)
     suspend fun generateDetailed(
         request: LiteRtPromptRequest,
         settings: GenerationSettings = GenerationSettings()
-    ): AiInferenceResult = withContext(Dispatchers.IO) {
+    ): AiInferenceResult {
+        return generateWithToolsDetailed(request, settings, toolExecutor = null).inference
+    }
+
+    @OptIn(ExperimentalApi::class)
+    suspend fun generateWithToolsDetailed(
+        request: LiteRtPromptRequest,
+        settings: GenerationSettings = GenerationSettings(),
+        toolExecutor: LiteRtToolExecutor? = null
+    ): LocalInferenceOutcome = withContext(Dispatchers.IO) {
         val currentEngine = engine
         if (_statusState.value != ModelStatus.READY || currentEngine == null) {
-            return@withContext AiInferenceResult.NotConfigured
+            return@withContext LocalInferenceOutcome(AiInferenceResult.NotConfigured)
         }
 
         generationMutex.withLock {
             val activeEngine = engine
             if (_statusState.value != ModelStatus.READY || activeEngine == null) {
-                return@withLock AiInferenceResult.NotConfigured
+                return@withLock LocalInferenceOutcome(AiInferenceResult.NotConfigured)
             }
             val startMs = System.currentTimeMillis()
             var conversation: Conversation? = null
@@ -514,15 +606,19 @@ class LocalLLMEngine(
             var stopReason = GenerationStopReason.COMPLETED
             var runtimeError: String? = null
             var outputTextForDiag = ""
+            var capturedToolResult: ToolExecutionResult? = null
 
             try {
+                val attachTools = toolExecutor != null &&
+                    (request.enableNativeTools || modelInspection?.supportsFunctionCalling == true)
                 val normalizedHistory = LocalOutputQualityGuard.normalizeAlternatingTurns(request.historyTurns)
                 val (budgetedConv, measuredPromptTokens) = createBudgetedConversation(
                     activeEngine = activeEngine,
                     systemInstruction = request.systemInstruction,
                     historyTurns = normalizedHistory,
                     currentUserMessage = request.currentUserMessage,
-                    settings = settings
+                    settings = settings,
+                    attachTools = attachTools
                 )
                 conversation = budgetedConv
                 activeConversationRef.set(conversation)
@@ -533,29 +629,73 @@ class LocalLLMEngine(
                 val ngramConfig = buildNoRepeatNgramConfig(settings)
                 var abortedForLoop = false
 
-                conversation.sendMessageAsync(
-                    message = Message.user(request.currentUserMessage),
-                    extraContext = emptyMap(),
-                    repetitionPenaltyConfig = repConfig,
-                    noRepeatNgramConfig = ngramConfig,
-                    maxOutputToken = settings.maxOutputTokens
-                ).collect { msg ->
-                    if (abortedForLoop) return@collect
-                    val chunk = extractTextFromMessage(msg)
-                    if (chunk.isNotEmpty()) {
-                        chunkCounter++
-                        builder.append(chunk)
-                        if (chunkCounter >= 8 && chunkCounter % 3 == 0) {
-                            val currentSanitized = LocalOutputQualityGuard.sanitizeModelOutput(builder.toString())
-                            val check = LocalOutputQualityGuard.detectAbnormalRepetition(currentSanitized)
-                            if (check.isAbnormal) {
-                                abnormalRepetition = true
-                                abortedForLoop = true
-                                stopReason = GenerationStopReason.REPETITION_GUARD
-                                runCatching { conversation.cancelProcess() }
+                val inferOutcome = withTimeout(settings.timeoutMs) {
+                    var nextMessage: Message = Message.user(request.currentUserMessage)
+                    var round = 0
+                    while (round <= MAX_TOOL_ROUNDS) {
+                        round++
+                        val toolCallsThisRound = mutableListOf<ToolCall>()
+                        conversation.sendMessageAsync(
+                            message = nextMessage,
+                            extraContext = emptyMap(),
+                            repetitionPenaltyConfig = repConfig,
+                            noRepeatNgramConfig = ngramConfig,
+                            maxOutputToken = settings.maxOutputTokens
+                        ).collect { msg ->
+                            if (abortedForLoop) return@collect
+                            if (msg.toolCalls.isNotEmpty()) {
+                                toolCallsThisRound.addAll(msg.toolCalls)
+                            }
+                            val chunk = extractTextFromMessage(msg)
+                            if (chunk.isNotEmpty()) {
+                                chunkCounter++
+                                builder.append(chunk)
+                                if (chunkCounter >= 8 && chunkCounter % 3 == 0) {
+                                    val currentSanitized = LocalOutputQualityGuard.sanitizeModelOutput(builder.toString())
+                                    val check = LocalOutputQualityGuard.detectAbnormalRepetition(currentSanitized)
+                                    if (check.isAbnormal) {
+                                        abnormalRepetition = true
+                                        abortedForLoop = true
+                                        stopReason = GenerationStopReason.REPETITION_GUARD
+                                        runCatching { conversation.cancelProcess() }
+                                    }
+                                }
                             }
                         }
+
+                        if (toolCallsThisRound.isEmpty() || toolExecutor == null || abortedForLoop) {
+                            break
+                        }
+
+                        val toolResponses = mutableListOf<Content.ToolResponse>()
+                        var pendingConfirmResult: ToolExecutionResult? = null
+                        for (call in toolCallsThisRound) {
+                            val invResult = toolExecutor.executeToolCall(call.name, call.arguments)
+                            capturedToolResult = invResult.executionResult
+                            if (invResult.executionResult.pendingConfirmationType != null) {
+                                pendingConfirmResult = invResult.executionResult
+                                break
+                            }
+                            toolResponses += Content.ToolResponse(call.name, invResult.toModelResponsePayload())
+                        }
+                        if (pendingConfirmResult != null) {
+                            return@withTimeout pendingConfirmResult.summaryText
+                        }
+                        if (toolResponses.isEmpty() || round > MAX_TOOL_ROUNDS) {
+                            break
+                        }
+                        builder.setLength(0)
+                        nextMessage = Message.tool(Contents.of(toolResponses))
                     }
+                    null
+                }
+
+                if (inferOutcome != null) {
+                    outputTextForDiag = inferOutcome
+                    return@withLock LocalInferenceOutcome(
+                        inference = AiInferenceResult.Success(inferOutcome),
+                        executedToolResult = capturedToolResult
+                    )
                 }
 
                 val benchmark = runCatching { conversation.getBenchmarkInfo() }.getOrNull()
@@ -575,9 +715,12 @@ class LocalLLMEngine(
                     } else {
                         outputTextForDiag = finalText
                         runtimeError = "تکرار غیرعادی در خروجی مدل (${finalCheck.reason}) شناسایی شد."
-                        return@withLock AiInferenceResult.Failure(
-                            IllegalStateException("Abnormal repetition detected: ${finalCheck.reason}"),
-                            "مدل محلی دچار تکرار غیرعادی خروجی شد. لطفاً پرسش را کوتاه‌تر یا دقیق‌تر بپرسید."
+                        return@withLock LocalInferenceOutcome(
+                            inference = AiInferenceResult.Failure(
+                                IllegalStateException("Abnormal repetition detected: ${finalCheck.reason}"),
+                                "مدل محلی دچار تکرار غیرعادی خروجی شد. لطفاً پرسش را کوتاه‌تر یا دقیق‌تر بپرسید."
+                            ),
+                            executedToolResult = capturedToolResult
                         )
                     }
                 } else if (outputTokenCount >= settings.maxOutputTokens) {
@@ -586,11 +729,24 @@ class LocalLLMEngine(
 
                 outputTextForDiag = finalText
                 if (finalText.isBlank()) {
-                    stopReason = GenerationStopReason.EMPTY_OUTPUT
-                    AiInferenceResult.EmptyResponse
+                    val fallbackSummary = capturedToolResult?.summaryText?.takeIf { it.isNotBlank() }
+                    if (fallbackSummary != null) {
+                        LocalInferenceOutcome(
+                            inference = AiInferenceResult.Success(fallbackSummary),
+                            executedToolResult = capturedToolResult
+                        )
+                    } else {
+                        stopReason = GenerationStopReason.EMPTY_OUTPUT
+                        LocalInferenceOutcome(AiInferenceResult.EmptyResponse, capturedToolResult)
+                    }
                 } else {
-                    AiInferenceResult.Success(finalText)
+                    LocalInferenceOutcome(AiInferenceResult.Success(finalText), capturedToolResult)
                 }
+            } catch (e: TimeoutCancellationException) {
+                stopReason = GenerationStopReason.ERROR
+                runtimeError = "Inference timeout (${settings.timeoutMs}ms)"
+                runCatching { conversation?.cancelProcess() }
+                LocalInferenceOutcome(AiInferenceResult.Timeout, capturedToolResult)
             } catch (e: CancellationException) {
                 stopReason = GenerationStopReason.CANCELLED
                 runCatching { conversation?.cancelProcess() }
@@ -599,11 +755,15 @@ class LocalLLMEngine(
                 stopReason = GenerationStopReason.ERROR
                 runtimeError = "OutOfMemoryError"
                 runCatching { conversation?.cancelProcess() }
-                AiInferenceResult.Failure(oom, "کمبود حافظه RAM هنگام پاسخ‌گویی مدل آفلاین.")
+                unloadForMemoryPressure("کمبود حافظه RAM هنگام استنتاج مدل Gemma 4 E2B.")
+                LocalInferenceOutcome(
+                    AiInferenceResult.Failure(oom, "کمبود حافظه RAM هنگام پاسخ‌گویی مدل آفلاین."),
+                    capturedToolResult
+                )
             } catch (t: Throwable) {
                 stopReason = GenerationStopReason.ERROR
                 runtimeError = SecretRedactor.redact(t.localizedMessage ?: t.javaClass.simpleName)
-                AiInferenceResult.Failure(t, runtimeError)
+                LocalInferenceOutcome(AiInferenceResult.Failure(t, runtimeError), capturedToolResult)
             } finally {
                 val latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                 recordDiagnostic(
@@ -646,10 +806,11 @@ class LocalLLMEngine(
     }
 
     @OptIn(ExperimentalApi::class)
-    fun generateStream(
+    fun streamWithTools(
         request: LiteRtPromptRequest,
-        settings: GenerationSettings = GenerationSettings()
-    ): Flow<String> = flow {
+        settings: GenerationSettings = GenerationSettings(),
+        toolExecutor: LiteRtToolExecutor? = null
+    ): Flow<LocalStreamEvent> = flow {
         val currentEngine = engine
         if (_statusState.value != ModelStatus.READY || currentEngine == null) {
             return@flow
@@ -669,15 +830,19 @@ class LocalLLMEngine(
             var stopReason = GenerationStopReason.COMPLETED
             var runtimeError: String? = null
             val totalAcc = StringBuilder()
+            var capturedToolResult: ToolExecutionResult? = null
 
             try {
+                val attachTools = toolExecutor != null &&
+                    (request.enableNativeTools || modelInspection?.supportsFunctionCalling == true)
                 val normalizedHistory = LocalOutputQualityGuard.normalizeAlternatingTurns(request.historyTurns)
                 val (budgetedConv, measuredPromptTokens) = createBudgetedConversation(
                     activeEngine = activeEngine,
                     systemInstruction = request.systemInstruction,
                     historyTurns = normalizedHistory,
                     currentUserMessage = request.currentUserMessage,
-                    settings = settings
+                    settings = settings,
+                    attachTools = attachTools
                 )
                 conversation = budgetedConv
                 activeConversationRef.set(conversation)
@@ -688,36 +853,95 @@ class LocalLLMEngine(
                 var abortedForLoop = false
                 var emittedAnyContent = false
 
-                conversation.sendMessageAsync(
-                    message = Message.user(request.currentUserMessage),
-                    extraContext = emptyMap(),
-                    repetitionPenaltyConfig = repConfig,
-                    noRepeatNgramConfig = ngramConfig,
-                    maxOutputToken = settings.maxOutputTokens
-                ).collect { msg ->
-                    if (abortedForLoop) return@collect
-                    val rawChunk = extractTextFromMessage(msg)
-                    if (rawChunk.isNotEmpty()) {
-                        chunkCounter++
-                        val chunkToAppend = LocalOutputQualityGuard.sanitizeStreamChunk(
-                            rawChunk = rawChunk,
-                            isStartOfStream = !emittedAnyContent
-                        )
-                        if (chunkToAppend.isNotEmpty() && (emittedAnyContent || chunkToAppend.isNotBlank())) {
-                            emittedAnyContent = true
-                            totalAcc.append(chunkToAppend)
-                            emit(chunkToAppend)
-                        }
-                        if (chunkCounter >= 8 && chunkCounter % 3 == 0) {
-                            val check = LocalOutputQualityGuard.detectAbnormalRepetition(totalAcc.toString())
-                            if (check.isAbnormal) {
-                                abnormalRepetition = true
-                                abortedForLoop = true
-                                stopReason = GenerationStopReason.REPETITION_GUARD
-                                runCatching { conversation.cancelProcess() }
+                var nextMessage: Message = Message.user(request.currentUserMessage)
+                var round = 0
+                while (round <= MAX_TOOL_ROUNDS) {
+                    round++
+                    val toolCallsThisRound = mutableListOf<ToolCall>()
+                    var insideThoughtBlock = false
+                    val roundTextBuffer = StringBuilder()
+
+                    withTimeout(settings.timeoutMs) {
+                        conversation.sendMessageAsync(
+                            message = nextMessage,
+                            extraContext = emptyMap(),
+                            repetitionPenaltyConfig = repConfig,
+                            noRepeatNgramConfig = ngramConfig,
+                            maxOutputToken = settings.maxOutputTokens
+                        ).collect { msg ->
+                            if (abortedForLoop) return@collect
+                            if (msg.toolCalls.isNotEmpty()) {
+                                toolCallsThisRound.addAll(msg.toolCalls)
+                            }
+                            val rawChunk = extractTextFromMessage(msg)
+                            if (rawChunk.isNotEmpty()) {
+                                chunkCounter++
+                                if (rawChunk.contains("<|thought|>") || rawChunk.contains("<thought>") || rawChunk.contains("<|channel>thought")) {
+                                    insideThoughtBlock = true
+                                }
+                                if (insideThoughtBlock) {
+                                    roundTextBuffer.append(rawChunk)
+                                    val cleanedFull = LocalOutputQualityGuard.sanitizeModelOutput(roundTextBuffer.toString())
+                                    if (rawChunk.contains("</thought>") || rawChunk.contains("<|thought|>") && roundTextBuffer.toString().count { it == '|' } >= 4 || rawChunk.contains("<channel|>")) {
+                                        insideThoughtBlock = false
+                                        if (cleanedFull.isNotEmpty()) {
+                                            emittedAnyContent = true
+                                            totalAcc.append(cleanedFull)
+                                            emit(LocalStreamEvent.TextChunk(cleanedFull))
+                                        }
+                                        roundTextBuffer.setLength(0)
+                                    }
+                                    return@collect
+                                }
+
+                                val chunkToAppend = LocalOutputQualityGuard.sanitizeStreamChunk(
+                                    rawChunk = rawChunk,
+                                    isStartOfStream = !emittedAnyContent
+                                )
+                                if (chunkToAppend.isNotEmpty() && (emittedAnyContent || chunkToAppend.isNotBlank())) {
+                                    emittedAnyContent = true
+                                    totalAcc.append(chunkToAppend)
+                                    emit(LocalStreamEvent.TextChunk(chunkToAppend))
+                                }
+                                if (chunkCounter >= 8 && chunkCounter % 3 == 0) {
+                                    val check = LocalOutputQualityGuard.detectAbnormalRepetition(totalAcc.toString())
+                                    if (check.isAbnormal) {
+                                        abnormalRepetition = true
+                                        abortedForLoop = true
+                                        stopReason = GenerationStopReason.REPETITION_GUARD
+                                        runCatching { conversation.cancelProcess() }
+                                    }
+                                }
                             }
                         }
                     }
+
+                    if (toolCallsThisRound.isEmpty() || toolExecutor == null || abortedForLoop) {
+                        break
+                    }
+
+                    val toolResponses = mutableListOf<Content.ToolResponse>()
+                    var pendingConfirmResult: ToolExecutionResult? = null
+                    for (call in toolCallsThisRound) {
+                        val invResult = toolExecutor.executeToolCall(call.name, call.arguments)
+                        capturedToolResult = invResult.executionResult
+                        emit(LocalStreamEvent.ToolExecuted(invResult.executionResult))
+                        if (invResult.executionResult.pendingConfirmationType != null) {
+                            pendingConfirmResult = invResult.executionResult
+                            break
+                        }
+                        toolResponses += Content.ToolResponse(call.name, invResult.toModelResponsePayload())
+                    }
+                    if (pendingConfirmResult != null) {
+                        emit(LocalStreamEvent.Completed(pendingConfirmResult.summaryText, capturedToolResult))
+                        return@withLock
+                    }
+                    if (toolResponses.isEmpty() || round > MAX_TOOL_ROUNDS) {
+                        break
+                    }
+                    totalAcc.setLength(0)
+                    emittedAnyContent = false
+                    nextMessage = Message.tool(Contents.of(toolResponses))
                 }
 
                 val benchmark = runCatching { conversation.getBenchmarkInfo() }.getOrNull()
@@ -725,8 +949,14 @@ class LocalLLMEngine(
                 if (!abnormalRepetition && outputTokenCount >= settings.maxOutputTokens) {
                     stopReason = GenerationStopReason.MAX_TOKENS
                 } else if (!abnormalRepetition && totalAcc.isBlank()) {
-                    stopReason = GenerationStopReason.EMPTY_OUTPUT
+                    val fallbackSummary = capturedToolResult?.summaryText?.takeIf { it.isNotBlank() }
+                    if (fallbackSummary != null) {
+                        totalAcc.append(fallbackSummary)
+                    } else {
+                        stopReason = GenerationStopReason.EMPTY_OUTPUT
+                    }
                 }
+                emit(LocalStreamEvent.Completed(totalAcc.toString().trim(), capturedToolResult))
             } catch (e: CancellationException) {
                 stopReason = GenerationStopReason.CANCELLED
                 runCatching { conversation?.cancelProcess() }
@@ -754,18 +984,31 @@ class LocalLLMEngine(
         }
     }.flowOn(Dispatchers.IO)
 
+    @OptIn(ExperimentalApi::class)
+    fun generateStream(
+        request: LiteRtPromptRequest,
+        settings: GenerationSettings = GenerationSettings()
+    ): Flow<String> = flow {
+        streamWithTools(request, settings, toolExecutor = null).collect { event ->
+            if (event is LocalStreamEvent.TextChunk && event.delta.isNotEmpty()) {
+                emit(event.delta)
+            }
+        }
+    }.flowOn(Dispatchers.IO)
+
     private fun createBudgetedConversation(
         activeEngine: Engine,
         systemInstruction: String,
         historyTurns: List<LiteRtTurn>,
         currentUserMessage: String,
-        settings: GenerationSettings
+        settings: GenerationSettings,
+        attachTools: Boolean = false
     ): Pair<Conversation, Int> {
         val maxContext = modelInspection?.maxContextTokens?.takeIf { it in 512..DEFAULT_MAX_NUM_TOKENS }
             ?: DEFAULT_MAX_NUM_TOKENS
         val promptTokenBudget = (maxContext - settings.maxOutputTokens - 64).coerceAtLeast(256)
         val remainingHistory = historyTurns.toMutableList()
-        var conv = createConfiguredConversation(activeEngine, systemInstruction, remainingHistory, settings)
+        var conv = createConfiguredConversation(activeEngine, systemInstruction, remainingHistory, settings, attachTools)
         var measured = runCatching { conv.getTokenCount() }.getOrDefault(0)
         // Approximate extra tokens for currentUserMessage so total prompt + output stays inside context
         val estimatedUserTokens = (currentUserMessage.length / 2).coerceAtLeast(16)
@@ -775,7 +1018,7 @@ class LocalLLMEngine(
             if (remainingHistory.isNotEmpty() && !remainingHistory.first().isFromUser) {
                 remainingHistory.removeAt(0)
             }
-            conv = createConfiguredConversation(activeEngine, systemInstruction, remainingHistory, settings)
+            conv = createConfiguredConversation(activeEngine, systemInstruction, remainingHistory, settings, attachTools)
             measured = runCatching { conv.getTokenCount() }.getOrDefault(0)
         }
         return conv to measured
@@ -785,22 +1028,31 @@ class LocalLLMEngine(
         activeEngine: Engine,
         systemInstruction: String,
         historyTurns: List<LiteRtTurn>,
-        settings: GenerationSettings
+        settings: GenerationSettings,
+        attachTools: Boolean = false
     ): Conversation {
         val resolvedSeed = settings.seed ?: ((System.nanoTime() and 0x7FFFFFFFL).toInt())
         val initialMessages = historyTurns.map { turn ->
             if (turn.isFromUser) Message.user(turn.text) else Message.model(turn.text)
         }
+        val toolProviders = if (attachTools) {
+            Tak1LiteRtToolBridge.buildLiteRtToolProviders()
+        } else {
+            emptyList()
+        }
         val convConfig = ConversationConfig(
             systemInstruction = Contents.of(systemInstruction.trim().ifBlank { DEFAULT_SYSTEM_PROMPT }),
             initialMessages = initialMessages,
+            tools = toolProviders,
             samplerConfig = SamplerConfig(
                 topK = settings.topK,
                 topP = settings.topP,
                 temperature = settings.temperature,
                 seed = resolvedSeed
             ),
-            maxOutputToken = settings.maxOutputTokens
+            automaticToolCalling = false,
+            maxOutputToken = settings.maxOutputTokens,
+            thinkingConfig = ThinkingConfig(enableThinking = false)
         )
         return activeEngine.createConversation(convConfig)
     }
@@ -898,8 +1150,8 @@ class LocalLiteRtAiProvider(
 ) : AIProvider {
 
     override val providerId: String = "LITERT_LM_LOCAL"
-    override val providerName: String = "LiteRT-LM آفلاین (Gemma 3 1B IT)"
-    override val modelName: String = "gemma3-1b-it-int4.litertlm"
+    override val providerName: String = "LiteRT-LM آفلاین (Gemma 4 E2B-it)"
+    override val modelName: String = LocalLLMEngine.MODEL_FILE_NAME
     override val endpointUrl: String = "local://filesDir/${LocalLLMEngine.MODEL_FILE_NAME}"
     override val isConfigured: Boolean
         get() = localLLMEngine.isReady()
@@ -938,9 +1190,12 @@ class LocalLiteRtAiProvider(
         return localLLMEngine.generateDetailed(prompt)
     }
 
-    suspend fun generateReplyDetailed(request: LiteRtPromptRequest): AiInferenceResult {
-        if (!isConfigured) return AiInferenceResult.NotConfigured
-        return localLLMEngine.generateDetailed(request)
+    suspend fun generateReplyDetailed(
+        request: LiteRtPromptRequest,
+        toolExecutor: LiteRtToolExecutor? = null
+    ): LocalInferenceOutcome {
+        if (!isConfigured) return LocalInferenceOutcome(AiInferenceResult.NotConfigured)
+        return localLLMEngine.generateWithToolsDetailed(request, toolExecutor = toolExecutor)
     }
 
     fun generateReplyStream(prompt: String): Flow<String> {
@@ -949,6 +1204,13 @@ class LocalLiteRtAiProvider(
 
     fun generateReplyStream(request: LiteRtPromptRequest): Flow<String> {
         return localLLMEngine.generateStream(request)
+    }
+
+    fun generateStreamWithTools(
+        request: LiteRtPromptRequest,
+        toolExecutor: LiteRtToolExecutor? = null
+    ): Flow<LocalStreamEvent> {
+        return localLLMEngine.streamWithTools(request, toolExecutor = toolExecutor)
     }
 
     private fun extractJsonObject(raw: String): String? {

@@ -679,7 +679,7 @@ fun AboutAndGuideScreen(
                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("هوش مصنوعی کاملاً آفلاین LiteRT-LM", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
                         Text(
-                            text = "دستیار هوشمند همراه تک1 از موتور رسمی Google LiteRT-LM و مدل Gemma 3 1B IT روی خود گوشی استفاده می‌کند. مدل فقط یک‌بار از مخزن رسمی دانلود شده و پس از آن تمام مکالمات، ابزارهای ثبت کار و یادآورهای AlarmManager بدون اینترنت اجرا می‌شوند.",
+                            text = "دستیار هوشمند همراه تک1 از موتور رسمی Google LiteRT-LM و مدل Gemma 4 E2B-it (حدود ۲.۵۹ گیگابایت) روی خود گوشی استفاده می‌کند. مدل فقط یک‌بار از مخزن رسمی دانلود شده و پس از آن تمام مکالمات، ابزارهای ثبت کار و یادآورهای AlarmManager بدون اینترنت اجرا می‌شوند.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary
                         )
@@ -698,5 +698,26 @@ fun AboutAndGuideScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun AppGuideScreen(
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(DarkBackground)
+            .navigationBarsPadding()
+            .testTag("app_guide_screen")
+    ) {
+        SubScreenTopBar(title = "", onBack = onBack)
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag("app_guide_empty_content")
+        )
     }
 }

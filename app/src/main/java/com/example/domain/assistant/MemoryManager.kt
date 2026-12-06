@@ -66,7 +66,10 @@ class MemoryManager(
         isError: Boolean = false,
         pendingActionType: String? = null,
         pendingActionPayload: String? = null,
-        pendingActionStatus: String? = null
+        pendingActionStatus: String? = null,
+        actionModule: String? = null,
+        actionEntityId: Long? = null,
+        actionDataJson: String? = null
     ): AssistantMessageEntity {
         recordUserMessageIfPending(userMessage, sessionId)
         val msg = AssistantMessageEntity(
@@ -77,7 +80,10 @@ class MemoryManager(
             isError = isError,
             pendingActionType = pendingActionType,
             pendingActionPayload = pendingActionPayload,
-            pendingActionStatus = pendingActionStatus
+            pendingActionStatus = pendingActionStatus,
+            actionModule = actionModule,
+            actionEntityId = actionEntityId,
+            actionDataJson = actionDataJson
         )
         val insertedId = repository.addAssistantMessage(msg)
         return msg.copy(id = insertedId)

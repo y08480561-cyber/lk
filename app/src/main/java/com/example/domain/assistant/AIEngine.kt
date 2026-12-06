@@ -1,6 +1,7 @@
 package com.example.domain.assistant
 
 import android.util.Log
+import com.example.domain.assistant.action.LiteRtToolExecutor
 import kotlinx.coroutines.CancellationException
 
 private const val TAG = "AIEngine"
@@ -54,23 +55,39 @@ class AIEngine(
         }
     }
 
+    data class AiOutcomeResult(
+        val execution: AiExecutionResult,
+        val executedToolResult: ToolExecutionResult? = null
+    )
+
     suspend fun generateReply(request: LiteRtPromptRequest): AiExecutionResult {
+        return generateReplyWithTools(request, toolExecutor = null).execution
+    }
+
+    suspend fun generateReplyWithTools(
+        request: LiteRtPromptRequest,
+        toolExecutor: LiteRtToolExecutor? = null
+    ): AiOutcomeResult {
         val localProvider = aiProvider as? LocalLiteRtAiProvider
-            ?: return generateReply(request.currentUserMessage)
+            ?: return AiOutcomeResult(generateReply(request.currentUserMessage))
         val snapshot = availabilityManager.currentSnapshot()
         if (!snapshot.isAvailable) {
-            return AiExecutionResult.Failure(errorHandler.mapUnavailable(snapshot))
+            return AiOutcomeResult(AiExecutionResult.Failure(errorHandler.mapUnavailable(snapshot)))
         }
 
         return try {
-            handleProviderResult(localProvider.generateReplyDetailed(request))
+            val outcome = localProvider.generateReplyDetailed(request, toolExecutor = toolExecutor)
+            AiOutcomeResult(
+                execution = handleProviderResult(outcome.inference),
+                executedToolResult = outcome.executedToolResult
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "AIEngine failure: ${SecretRedactor.redact(e.message)}")
             val info = errorHandler.mapException(e)
             availabilityManager.reportInferenceFailure(info)
-            AiExecutionResult.Failure(info)
+            AiOutcomeResult(AiExecutionResult.Failure(info))
         }
     }
 

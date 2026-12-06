@@ -90,7 +90,7 @@ class AIAvailabilityManager(
                 ModelStatus.NOT_INSTALLED -> AiAvailabilitySnapshot(
                     status = AiAvailabilityStatus.UNCONFIGURED,
                     isAvailable = false,
-                    reasonMessage = "مدل هوش مصنوعی آفلاین (Gemma 3 1B IT) هنوز نصب و آماده نشده است. از دکمه «راه‌اندازی هوش مصنوعی آفلاین» مدل را دریافت کنید."
+                    reasonMessage = "مدل هوش مصنوعی آفلاین (Gemma 4 E2B-it، حدود ۲.۵۹ گیگابایت) هنوز نصب و آماده نشده است. از دکمه «راه‌اندازی مدل» مدل را دریافت کنید."
                 )
             }
         }

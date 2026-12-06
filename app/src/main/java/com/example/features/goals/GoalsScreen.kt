@@ -313,6 +313,16 @@ private fun GoalItemCard(
                 }
             }
 
+            if (goal.targetAmount != null && goal.targetAmount > 0.0) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "هدف: ${PersianTextUtils.formatCompactAmount(goal.targetAmount, goal.amountUnit, usePersianDigits)} • انجام‌شده: ${PersianTextUtils.formatCompactAmount(goal.currentAmount, goal.amountUnit, usePersianDigits)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accent.primary,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
             LinearProgressIndicator(
                 progress = { goal.progress / 100f },

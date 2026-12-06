@@ -74,7 +74,8 @@ data class ModelDownloadSnapshot(
     val totalBytes: Long = 0L,
     val speedBytesPerSec: Long = 0L,
     val availableDiskBytes: Long = 0L,
-    val statusMessage: String = "مدل آفلاین Gemma 3 1B IT هنوز دانلود نشده است.",
+    val expectedSizeBytes: Long = ModelDownloadManager.EXPECTED_MODEL_SIZE_BYTES,
+    val statusMessage: String = "مدل آفلاین Gemma 4 E2B-it هنوز دانلود نشده است.",
     val errorCode: Int? = null,
     val requiresAuthToken: Boolean = false,
     val sha256Hex: String? = null,
@@ -108,20 +109,26 @@ class ModelDownloadManager(
 
     companion object {
         private const val TAG = "ModelDownloadManager"
-        const val MODEL_NAME = "Gemma 3 1B IT"
-        const val MODEL_SOURCE_FILE = "gemma3-1b-it-int4.litertlm"
-        const val MODEL_REPOSITORY = "litert-community/Gemma3-1B-IT"
+        const val MODEL_NAME = "Gemma 4 E2B-it"
+        const val MODEL_SOURCE_FILE = "gemma-4-E2B-it.litertlm"
+        const val MODEL_REPOSITORY = "litert-community/gemma-4-E2B-it-litert-lm"
         const val MODEL_URL =
-            "https://huggingface.co/litert-community/Gemma3-1B-IT/resolve/main/gemma3-1b-it-int4.litertlm"
+            "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm"
 
         const val MODEL_FILE_NAME = LocalLLMEngine.MODEL_FILE_NAME
-        const val PART_FILE_NAME = "model.litertlm.part"
-        const val META_FILE_NAME = "model.litertlm.meta"
+        const val PART_FILE_NAME = "gemma-4-E2B-it.litertlm.part"
+        const val META_FILE_NAME = "gemma-4-E2B-it.litertlm.meta"
 
-        // Real Gemma 3 1B IT INT4 .litertlm artifact is ~500+ MB; reject tiny error/HTML files.
-        const val DEFAULT_MIN_VALID_SIZE_BYTES = 100L * 1024L * 1024L
-        const val DEFAULT_DISK_BUFFER_BYTES = 64L * 1024L * 1024L
+        // Official Gemma 4 E2B-it .litertlm artifact is ~2.59 GB; reject partial binaries, HTML/JSON errors, or legacy Gemma 3 1B files.
+        const val EXPECTED_MODEL_SIZE_BYTES = 2_590_000_000L
+        const val DEFAULT_MIN_VALID_SIZE_BYTES = 1_800L * 1024L * 1024L
+        const val DEFAULT_DISK_BUFFER_BYTES = 256L * 1024L * 1024L
         private const val IO_BUFFER_SIZE = 64 * 1024
+        private val LEGACY_MODEL_FILES = listOf(
+            "model.litertlm",
+            "model.litertlm.part",
+            "model.litertlm.meta"
+        )
 
         /**
          * Prefer IPv4 addresses first when both A and AAAA records are returned, while keeping
@@ -250,6 +257,7 @@ class ModelDownloadManager(
         stateMutex.withLock {
             pauseRequested.set(false)
             cancelRequested.set(false)
+            cleanupLegacyArtifactsIfPresent()
 
             if (hasValidInstalledModelFile()) {
                 return@withLock prepareEngineInternal(backendMode, readMeta()?.sha256Hex)
@@ -276,22 +284,30 @@ class ModelDownloadManager(
             val tokenInMemoryOnly = optionalBearerToken?.trim()?.takeIf { it.isNotEmpty() }
             val rawFreeSpace = queryAvailableBytes()
             val displayFreeSpace = rawFreeSpace.coerceAtLeast(0L)
+            val existingPartLenBeforeConnect = partFile.takeIf { it.exists() && it.isFile }?.length() ?: 0L
+            val savedMetaTotal = readMeta()?.totalBytes ?: 0L
+            val baselineExpectedBytes = maxOf(
+                minValidSizeBytes,
+                savedMetaTotal,
+                if (minValidSizeBytes == DEFAULT_MIN_VALID_SIZE_BYTES) EXPECTED_MODEL_SIZE_BYTES else 0L
+            )
+            val requiredPreConnectBytes = (baselineExpectedBytes - existingPartLenBeforeConnect)
+                .coerceAtLeast(if (existingPartLenBeforeConnect > 0L) 0L else minValidSizeBytes) + diskSpaceBufferBytes
 
-            if (rawFreeSpace in 0L until (minValidSizeBytes + diskSpaceBufferBytes)) {
-                val neededMb = (minValidSizeBytes + diskSpaceBufferBytes) / (1024 * 1024)
+            if (rawFreeSpace in 0L until requiredPreConnectBytes) {
+                val neededMb = requiredPreConnectBytes / (1024 * 1024)
                 val availMb = displayFreeSpace / (1024 * 1024)
-                val existingPartLen = partFile.takeIf { it.exists() }?.length() ?: 0L
                 val diagnostic = recordDebugDiagnostic(
                     stage = DownloadStage.PRE_CHECK,
                     httpCode = null,
                     throwable = null,
-                    downloadedBytes = existingPartLen,
-                    detail = "Insufficient storage before connect: free=$displayFreeSpace, required=${minValidSizeBytes + diskSpaceBufferBytes}"
+                    downloadedBytes = existingPartLenBeforeConnect,
+                    detail = "Insufficient storage before connect: free=$displayFreeSpace, required=$requiredPreConnectBytes"
                 )
                 val failed = ModelDownloadSnapshot(
                     status = OfflineAiSetupStatus.FAILED,
-                    downloadedBytes = existingPartLen,
-                    totalBytes = readMeta()?.totalBytes ?: 0L,
+                    downloadedBytes = existingPartLenBeforeConnect,
+                    totalBytes = savedMetaTotal,
                     availableDiskBytes = displayFreeSpace,
                     statusMessage = "فضای ذخیره‌سازی کافی نیست (فضای آزاد: $availMb مگابایت، حداقل موردنیاز: $neededMb مگابایت).",
                     debugDiagnostic = diagnostic
@@ -734,7 +750,7 @@ class ModelDownloadManager(
                             downloadedBytes = downloadedSoFar,
                             totalBytes = totalBytes,
                             availableDiskBytes = displayCurrentFree,
-                            statusMessage = "در حال دریافت مدل Gemma 3 1B IT..."
+                            statusMessage = "در حال دریافت مدل Gemma 4 E2B-it..."
                         )
 
                         body.byteStream().use { input ->
@@ -777,7 +793,7 @@ class ModelDownloadManager(
                             }
                         }
 
-                        // Download finished -> verify integrity before promoting to model.litertlm
+                        // Download finished -> verify integrity before promoting to gemma-4-E2B-it.litertlm
                         currentStage = DownloadStage.VERIFYING
                         _state.value = ModelDownloadSnapshot(
                             status = OfflineAiSetupStatus.VERIFYING,
@@ -943,6 +959,7 @@ class ModelDownloadManager(
         backendMode: EngineBackendMode = EngineBackendMode.CPU_SAFE
     ): ModelDownloadSnapshot = withContext(ioDispatcher) {
         stateMutex.withLock {
+            cleanupLegacyArtifactsIfPresent()
             if (!hasValidInstalledModelFile()) {
                 val missing = ModelDownloadSnapshot(
                     status = OfflineAiSetupStatus.NOT_DOWNLOADED,
@@ -1078,12 +1095,16 @@ class ModelDownloadManager(
         if (!modelFile.exists() || !modelFile.isFile) return false
         val len = modelFile.length()
         if (len < minValidSizeBytes) return false
-        val savedTotal = readMeta()?.totalBytes ?: 0L
+        val meta = readMeta()
+        val sourceFile = meta?.modelSourceFile
+        if (!sourceFile.isNullOrBlank() && sourceFile != MODEL_SOURCE_FILE) return false
+        val savedTotal = meta?.totalBytes ?: 0L
         if (savedTotal > 0L && len != savedTotal) return false
         return true
     }
 
     private fun computeInitialSnapshot(): ModelDownloadSnapshot {
+        cleanupLegacyArtifactsIfPresent()
         val freeBytes = queryAvailableBytes().coerceAtLeast(0L)
         val meta = readMeta()
         return when {
@@ -1097,7 +1118,7 @@ class ModelDownloadManager(
                     availableDiskBytes = freeBytes,
                     sha256Hex = meta?.sha256Hex,
                     activeBackendLabel = localLLMEngine.activeBackendLabel,
-                    statusMessage = "مدل آفلاین Gemma 3 1B IT نصب و آماده اجرای کاملاً آفلاین است."
+                    statusMessage = "مدل آفلاین Gemma 4 E2B-it نصب و آماده اجرای کاملاً آفلاین است."
                 )
             }
             hasValidInstalledModelFile() -> {
@@ -1109,7 +1130,7 @@ class ModelDownloadManager(
                     totalBytes = len,
                     availableDiskBytes = freeBytes,
                     sha256Hex = meta?.sha256Hex,
-                    statusMessage = "فایل مدل روی گوشی موجود است؛ آماده بارگذاری در موتور LiteRT-LM."
+                    statusMessage = "فایل مدل Gemma 4 E2B-it روی گوشی موجود است؛ آماده بارگذاری در موتور LiteRT-LM."
                 )
             }
             partFile.exists() && partFile.length() > 0L -> {
@@ -1130,7 +1151,7 @@ class ModelDownloadManager(
                 downloadedBytes = 0L,
                 totalBytes = 0L,
                 availableDiskBytes = freeBytes,
-                statusMessage = "مدل آفلاین هنوز دانلود نشده است."
+                statusMessage = "مدل آفلاین Gemma 4 E2B-it (حدود ۲.۵۹ گیگابایت) هنوز دانلود نشده است."
             )
         }
     }
@@ -1250,13 +1271,33 @@ class ModelDownloadManager(
         }
     }
 
-    private data class DownloadMeta(val totalBytes: Long, val sha256Hex: String?)
+    private fun cleanupLegacyArtifactsIfPresent() {
+        runCatching {
+            val dir = context.filesDir
+            LEGACY_MODEL_FILES.forEach { legacyName ->
+                if (legacyName != MODEL_FILE_NAME && legacyName != PART_FILE_NAME && legacyName != META_FILE_NAME) {
+                    val f = File(dir, legacyName)
+                    if (f.exists() && f.isFile) {
+                        f.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    private data class DownloadMeta(
+        val totalBytes: Long,
+        val sha256Hex: String?,
+        val modelSourceFile: String? = null
+    )
 
     private fun writeMeta(totalBytes: Long, sha256Hex: String?) {
         runCatching {
             ensureFilesDirExists()
             val json = JSONObject().apply {
                 put("totalBytes", totalBytes)
+                put("modelVersion", MODEL_NAME)
+                put("modelSourceFile", MODEL_SOURCE_FILE)
                 if (!sha256Hex.isNullOrBlank()) put("sha256", sha256Hex)
             }
             metaFile.writeText(json.toString())
@@ -1269,7 +1310,8 @@ class ModelDownloadManager(
             val json = JSONObject(metaFile.readText())
             DownloadMeta(
                 totalBytes = json.optLong("totalBytes", 0L),
-                sha256Hex = json.optString("sha256", "").takeIf { it.isNotBlank() }
+                sha256Hex = json.optString("sha256", "").takeIf { it.isNotBlank() },
+                modelSourceFile = json.optString("modelSourceFile", "").takeIf { it.isNotBlank() }
             )
         }.getOrNull()
     }

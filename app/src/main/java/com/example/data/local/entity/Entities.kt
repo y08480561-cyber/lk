@@ -32,7 +32,10 @@ data class GoalEntity(
     val reminderHour: Int = 9,
     val reminderMinute: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
-    val completedAt: Long? = null
+    val completedAt: Long? = null,
+    val targetAmount: Double? = null,
+    val currentAmount: Double = 0.0,
+    val amountUnit: String = ""
 )
 
 @Entity(
@@ -174,7 +177,10 @@ data class AssistantMessageEntity(
     val pendingActionStatus: String? = null, // PENDING, CONFIRMED, CANCELLED
     val deliveryStatus: String = "SENT", // PENDING, SENT, FAILED
     val clientMessageId: String? = null,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val actionModule: String? = null,
+    val actionEntityId: Long? = null,
+    val actionDataJson: String? = null
 )
 
 @Entity(
@@ -281,4 +287,18 @@ data class IdempotencyRecordEntity(
     val resultMessage: String,
     val createdEntityId: Long? = null,
     val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "notes",
+    indices = [Index("updatedAt"), Index("categoryTag")]
+)
+data class NoteEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val content: String,
+    val categoryTag: String = "عمومی",
+    val isPinned: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
 )

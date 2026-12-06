@@ -43,7 +43,9 @@ data class ToolExecutionResult(
     val summaryText: String,
     val pendingConfirmationType: String? = null,
     val pendingConfirmationPayload: String? = null,
-    val createdEntityId: Long? = null
+    val createdEntityId: Long? = null,
+    val actionModule: String? = null,
+    val actionDataJson: String? = null
 )
 
 data class AssistantPromptInput(
@@ -59,7 +61,8 @@ data class ResponseGenerationOutcome(
     val text: String,
     val isRemoteSuccess: Boolean,
     val isError: Boolean = false,
-    val errorReason: String? = null
+    val errorReason: String? = null,
+    val executedToolResult: ToolExecutionResult? = null
 )
 
 data class PlannedTaskSlot(

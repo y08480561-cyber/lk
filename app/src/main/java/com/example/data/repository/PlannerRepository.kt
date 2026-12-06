@@ -11,6 +11,7 @@ import com.example.data.local.entity.GoalMilestoneEntity
 import com.example.data.local.entity.HabitEntity
 import com.example.data.local.entity.HabitLogEntity
 import com.example.data.local.entity.IdempotencyRecordEntity
+import com.example.data.local.entity.NoteEntity
 import com.example.data.local.entity.ReminderEntity
 import com.example.data.local.entity.RoutineEntity
 import com.example.data.local.entity.RoutineStepEntity
@@ -37,6 +38,7 @@ class PlannerRepository(private val db: AppDatabase) {
     private val dailyReviewDao = db.dailyReviewDao()
     private val weeklyReviewDao = db.weeklyReviewDao()
     private val idempotencyDao = db.idempotencyDao()
+    private val noteDao = db.noteDao()
 
     val categories: Flow<List<CategoryEntity>> = categoryDao.observeAll()
     val goals: Flow<List<GoalEntity>> = goalDao.observeAll()
@@ -52,6 +54,7 @@ class PlannerRepository(private val db: AppDatabase) {
     val userMemories: Flow<List<UserMemoryEntity>> = memoryDao.observeAll()
     val dailyReviews: Flow<List<DailyReviewEntity>> = dailyReviewDao.observeAll()
     val weeklyReviews: Flow<List<WeeklyReviewEntity>> = weeklyReviewDao.observeAll()
+    val notes: Flow<List<NoteEntity>> = noteDao.observeAll()
 
     suspend fun ensureDefaultCategories() {
         if (categoryDao.getAllOnce().isEmpty()) {
@@ -69,6 +72,7 @@ class PlannerRepository(private val db: AppDatabase) {
     suspend fun saveCategory(category: CategoryEntity): Long = categoryDao.insert(category)
     suspend fun updateCategory(category: CategoryEntity) = categoryDao.update(category)
     suspend fun deleteCategory(category: CategoryEntity) = categoryDao.delete(category)
+    suspend fun getCategoriesOnce(): List<CategoryEntity> = categoryDao.getAllOnce()
 
     // Goals
     suspend fun saveGoal(goal: GoalEntity): Long = goalDao.insert(goal)
@@ -80,6 +84,8 @@ class PlannerRepository(private val db: AppDatabase) {
 
     suspend fun getGoalById(id: Long): GoalEntity? = goalDao.getByIdOnce(id)
     suspend fun getGoalsOnce(): List<GoalEntity> = goalDao.getAllOnce()
+    suspend fun searchGoalsOnce(query: String): List<GoalEntity> =
+        if (query.isBlank()) goalDao.getAllOnce() else goalDao.search(query.trim())
 
     // Goal Milestones
     suspend fun getGoalMilestonesOnce(goalId: Long): List<GoalMilestoneEntity> =
@@ -253,6 +259,18 @@ class PlannerRepository(private val db: AppDatabase) {
     }
 
     suspend fun getRoutinesOnce(): List<RoutineEntity> = routineDao.getAllOnce()
+    suspend fun getRoutineById(id: Long): RoutineEntity? = routineDao.getByIdOnce(id)
+    suspend fun getRoutineStepsOnce(routineId: Long): List<RoutineStepEntity> =
+        routineStepDao.getByRoutineOnce(routineId)
+
+    // Notes
+    suspend fun saveNote(note: NoteEntity): Long = noteDao.insert(note)
+    suspend fun updateNote(note: NoteEntity) = noteDao.update(note.copy(updatedAt = System.currentTimeMillis()))
+    suspend fun deleteNote(id: Long) = noteDao.deleteById(id)
+    suspend fun getNoteById(id: Long): NoteEntity? = noteDao.getByIdOnce(id)
+    suspend fun getNotesOnce(): List<NoteEntity> = noteDao.getAllOnce()
+    suspend fun searchNotesOnce(query: String): List<NoteEntity> =
+        if (query.isBlank()) noteDao.getAllOnce() else noteDao.search(query.trim())
 
     // Reminders
     suspend fun replaceReminderForTarget(reminder: ReminderEntity): Long {

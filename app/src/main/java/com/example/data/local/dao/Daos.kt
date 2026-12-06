@@ -17,6 +17,7 @@ import com.example.data.local.entity.GoalMilestoneEntity
 import com.example.data.local.entity.HabitEntity
 import com.example.data.local.entity.HabitLogEntity
 import com.example.data.local.entity.IdempotencyRecordEntity
+import com.example.data.local.entity.NoteEntity
 import com.example.data.local.entity.ReminderEntity
 import com.example.data.local.entity.RoutineEntity
 import com.example.data.local.entity.RoutineStepEntity
@@ -64,6 +65,9 @@ interface GoalDao {
 
     @Update
     suspend fun update(goal: GoalEntity)
+
+    @Query("SELECT * FROM goals WHERE title LIKE '%' || :query || '%' OR description LIKE '%' || :query || '%' ORDER BY createdAt DESC")
+    suspend fun search(query: String): List<GoalEntity>
 
     @Query("DELETE FROM goals WHERE id = :id")
     suspend fun deleteById(id: Long)
@@ -404,4 +408,28 @@ interface IdempotencyDao {
 
     @Query("DELETE FROM idempotency_records WHERE createdAt < :cutoffMs")
     suspend fun pruneOlderThan(cutoffMs: Long)
+}
+
+@Dao
+interface NoteDao {
+    @Query("SELECT * FROM notes ORDER BY isPinned DESC, updatedAt DESC, id DESC")
+    fun observeAll(): Flow<List<NoteEntity>>
+
+    @Query("SELECT * FROM notes ORDER BY isPinned DESC, updatedAt DESC, id DESC")
+    suspend fun getAllOnce(): List<NoteEntity>
+
+    @Query("SELECT * FROM notes WHERE id = :id LIMIT 1")
+    suspend fun getByIdOnce(id: Long): NoteEntity?
+
+    @Query("SELECT * FROM notes WHERE title LIKE '%' || :query || '%' OR content LIKE '%' || :query || '%' OR categoryTag LIKE '%' || :query || '%' ORDER BY isPinned DESC, updatedAt DESC")
+    suspend fun search(query: String): List<NoteEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(note: NoteEntity): Long
+
+    @Update
+    suspend fun update(note: NoteEntity)
+
+    @Query("DELETE FROM notes WHERE id = :id")
+    suspend fun deleteById(id: Long)
 }

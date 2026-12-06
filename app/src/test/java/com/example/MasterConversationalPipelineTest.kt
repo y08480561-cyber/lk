@@ -63,7 +63,7 @@ import org.robolectric.annotation.Config
  * Automated JVM / Robolectric verification suite using an explicit deterministic FakeAiProvider
  * and in-memory Room DB to test the entire conversational pipeline end-to-end.
  *
- * Note: Real on-device Gemma 3 1B IT LiteRT-LM weights cannot execute in this headless JVM environment;
+ * Note: Real on-device Gemma 4 E2B-it LiteRT-LM weights cannot execute in this headless JVM environment;
  * live on-device checks live in LiveModelEvaluationSuite.
  */
 @RunWith(RobolectricTestRunner::class)

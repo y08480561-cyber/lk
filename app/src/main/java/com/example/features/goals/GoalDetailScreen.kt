@@ -167,11 +167,69 @@ fun GoalDetailScreen(
                                 color = TextSecondary
                             )
                             goal.endEpochDay?.let {
+                                val daysLeft = it - JalaliCalendar.todayEpochDay()
+                                val daysBadge = when {
+                                    daysLeft > 0 -> " (${PersianTextUtils.formatInt(daysLeft.toInt(), usePersianDigits)} روز مانده)"
+                                    daysLeft == 0L -> " (امروز)"
+                                    else -> " (${PersianTextUtils.formatInt((-daysLeft).toInt(), usePersianDigits)} روز گذشته)"
+                                }
                                 Text(
-                                    text = "پایان: ${JalaliCalendar.epochDayToJalali(it).formatFull(usePersianDigits)}",
+                                    text = "پایان: ${JalaliCalendar.epochDayToJalali(it).formatFull(usePersianDigits)}$daysBadge",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary
+                                    color = if (daysLeft < 0 && goal.status != "COMPLETED") DangerRed else TextSecondary
                                 )
+                            }
+                        }
+
+                        if (goal.targetAmount != null && goal.targetAmount > 0.0) {
+                            val remaining = (goal.targetAmount - goal.currentAmount).coerceAtLeast(0.0)
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = accent.pillBg.copy(alpha = 0.7f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("مقدار هدف:", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                                        Text(
+                                            text = PersianTextUtils.formatAmount(goal.targetAmount, goal.amountUnit, usePersianDigits),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("پیشرفت ثبت‌شده:", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                                        Text(
+                                            text = PersianTextUtils.formatAmount(goal.currentAmount, goal.amountUnit, usePersianDigits),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = SuccessGreen,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("باقیمانده تا هدف:", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                                        Text(
+                                            text = PersianTextUtils.formatAmount(remaining, goal.amountUnit, usePersianDigits),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = accent.primary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                         }
 

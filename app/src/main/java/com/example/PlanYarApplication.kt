@@ -172,7 +172,10 @@ class PlanYarApplication : Application() {
             availabilityProvider = localModelAvailabilityProvider,
             personalityProvider = { cachedPersonality },
             toolRouter = toolRouter,
-            localLLMEngine = localLLMEngine
+            localLLMEngine = localLLMEngine,
+            repository = repository,
+            preferencesRepository = preferencesRepository,
+            appContext = this
         )
     }
 
@@ -241,6 +244,19 @@ class PlanYarApplication : Application() {
         appScope.launch {
             modelDownloadManager.refreshStateAndAutoPrepareIfPresent()
             aiAvailabilityManager.refreshAvailability()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_COMPLETE) {
+            localLLMEngine.unloadForMemoryPressure(
+                reason = "فشار حافظه سیستم (TrimMemory=$level)؛ برای پایداری برنامه، موتور موقتاً آزاد شد."
+            )
+            localModelAvailabilityProvider.refresh()
+            aiAvailabilityManager.refreshAvailability()
+            modelDownloadManager.refreshStateSnapshot()
         }
     }
 }

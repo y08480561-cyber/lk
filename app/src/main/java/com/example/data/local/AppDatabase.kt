@@ -17,6 +17,7 @@ import com.example.data.local.dao.GoalMilestoneDao
 import com.example.data.local.dao.HabitDao
 import com.example.data.local.dao.HabitLogDao
 import com.example.data.local.dao.IdempotencyDao
+import com.example.data.local.dao.NoteDao
 import com.example.data.local.dao.ReminderDao
 import com.example.data.local.dao.RoutineDao
 import com.example.data.local.dao.RoutineStepDao
@@ -33,6 +34,7 @@ import com.example.data.local.entity.GoalMilestoneEntity
 import com.example.data.local.entity.HabitEntity
 import com.example.data.local.entity.HabitLogEntity
 import com.example.data.local.entity.IdempotencyRecordEntity
+import com.example.data.local.entity.NoteEntity
 import com.example.data.local.entity.ReminderEntity
 import com.example.data.local.entity.RoutineEntity
 import com.example.data.local.entity.RoutineStepEntity
@@ -59,9 +61,10 @@ import kotlinx.coroutines.launch
         UserMemoryEntity::class,
         DailyReviewEntity::class,
         WeeklyReviewEntity::class,
-        IdempotencyRecordEntity::class
+        IdempotencyRecordEntity::class,
+        NoteEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -81,6 +84,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun dailyReviewDao(): DailyReviewDao
     abstract fun weeklyReviewDao(): WeeklyReviewDao
     abstract fun idempotencyDao(): IdempotencyDao
+    abstract fun noteDao(): NoteDao
 
     companion object {
         @Volatile
@@ -233,6 +237,32 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `goals` ADD COLUMN `targetAmount` REAL")
+                db.execSQL("ALTER TABLE `goals` ADD COLUMN `currentAmount` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `goals` ADD COLUMN `amountUnit` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `assistant_messages` ADD COLUMN `actionModule` TEXT")
+                db.execSQL("ALTER TABLE `assistant_messages` ADD COLUMN `actionEntityId` INTEGER")
+                db.execSQL("ALTER TABLE `assistant_messages` ADD COLUMN `actionDataJson` TEXT")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `notes` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `categoryTag` TEXT NOT NULL,
+                        `isPinned` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_notes_updatedAt` ON `notes` (`updatedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_notes_categoryTag` ON `notes` (`categoryTag`)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: buildDatabase(context.applicationContext).also { INSTANCE = it }
@@ -245,7 +275,7 @@ abstract class AppDatabase : RoomDatabase() {
                 AppDatabase::class.java,
                 "planyar_local.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)

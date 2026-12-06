@@ -85,6 +85,9 @@ class ModelDownloadManagerTest {
         File(context.filesDir, ModelDownloadManager.MODEL_FILE_NAME).delete()
         File(context.filesDir, ModelDownloadManager.PART_FILE_NAME).delete()
         File(context.filesDir, ModelDownloadManager.META_FILE_NAME).delete()
+        File(context.filesDir, "model.litertlm").delete()
+        File(context.filesDir, "model.litertlm.part").delete()
+        File(context.filesDir, "model.litertlm.meta").delete()
     }
 
     private fun sha256(bytes: ByteArray): String {
@@ -425,7 +428,7 @@ class ModelDownloadManagerTest {
                 totalBytes = 520L * 1024L * 1024L,
                 availableDiskBytes = 3500L * 1024L * 1024L,
                 activeBackendLabel = "CPU (4 threads)",
-                statusMessage = "مدل آفلاین Gemma 3 1B IT آماده اجراست."
+                statusMessage = "مدل آفلاین Gemma 4 E2B-it آماده اجراست."
             )
             testRes.value = LocalModelTestResult(
                 isSuccess = true,
@@ -513,7 +516,7 @@ class ModelDownloadManagerTest {
                         val out = sock.getOutputStream()
 
                         when {
-                            path == "/resolve/main/gemma3-1b-it-int4.litertlm" -> {
+                            path == "/resolve/main/gemma-4-E2B-it.litertlm" -> {
                                 canonicalPathsSeen.add(path)
                                 val redirectCode = if (canonicalPathsSeen.size == 1) 302 else 307
                                 val location = "http://127.0.0.1:$port/cdn/blob?X-Amz-Signature=$cdnSignedSecret"
@@ -557,7 +560,7 @@ class ModelDownloadManagerTest {
                     context = context,
                     localLLMEngine = engine,
                     httpClient = ModelDownloadManager.defaultDownloadClient(),
-                    modelUrl = "http://127.0.0.1:$port/resolve/main/gemma3-1b-it-int4.litertlm",
+                    modelUrl = "http://127.0.0.1:$port/resolve/main/gemma-4-E2B-it.litertlm",
                     minValidSizeBytes = 512L,
                     expectedSha256 = expectedHash,
                     diskSpaceBufferBytes = 512L,
@@ -819,6 +822,44 @@ class ModelDownloadManagerTest {
         manager.startOrResumeDownload()
         assertFalse(networkCalled)
         assertArrayEquals(existingModelBytes, manager.modelFile.readBytes())
+    }
+
+    @Test
+    fun init_cleansUpLegacyGemma3ModelArtifacts() {
+        val legacyModel = File(context.filesDir, "model.litertlm").apply { writeBytes(ByteArray(128)) }
+        val legacyPart = File(context.filesDir, "model.litertlm.part").apply { writeBytes(ByteArray(64)) }
+        val legacyMeta = File(context.filesDir, "model.litertlm.meta").apply { writeText("""{"totalBytes":500}""") }
+
+        val manager = ModelDownloadManager(
+            context = context,
+            localLLMEngine = engine,
+            httpClient = createClient { throw AssertionError("No network expected") }
+        )
+
+        assertFalse(legacyModel.exists())
+        assertFalse(legacyPart.exists())
+        assertFalse(legacyMeta.exists())
+        assertEquals(OfflineAiSetupStatus.NOT_DOWNLOADED, manager.refreshStateSnapshot().status)
+        assertEquals("gemma-4-E2B-it.litertlm", ModelDownloadManager.MODEL_SOURCE_FILE)
+    }
+
+    @Test
+    fun defaultExpectedSizeAndStorageGuard_blocksDownloadWhenFreeSpaceUnderGemma4Requirement() = runTest {
+        var networkCalled = false
+        val mgr = ModelDownloadManager(
+            context = context,
+            localLLMEngine = engine,
+            httpClient = createClient {
+                networkCalled = true
+                throw AssertionError("Network must NOT be touched when device lacks space for Gemma 4 (~2.59 GB)")
+            },
+            storageSpaceProvider = { 1_500L * 1024L * 1024L }
+        )
+
+        val snap = mgr.startOrResumeDownload()
+        assertFalse(networkCalled)
+        assertEquals(OfflineAiSetupStatus.FAILED, snap.status)
+        assertTrue(snap.statusMessage.contains("فضای ذخیره‌سازی"))
     }
 
     private fun managerWritePart(bytes: ByteArray, totalBytes: Long) {

@@ -5,6 +5,9 @@ import com.example.data.local.entity.GoalEntity
 import com.example.data.local.entity.HabitEntity
 import com.example.data.local.entity.ReminderEntity
 import com.example.data.repository.PlannerRepository
+import com.example.domain.assistant.action.ActionCardPayloadCodec
+import com.example.domain.assistant.action.AssistantModule
+import com.example.domain.assistant.action.PersianNumberAndDateParser
 import com.example.notifications.ReminderScheduler
 import com.example.utilities.JalaliCalendar
 import com.example.utilities.PersianTextUtils
@@ -53,6 +56,9 @@ class ToolRouter(
                 "DELETE_REMINDER" -> handleDeleteReminder(arguments)
                 "LIST_REMINDERS" -> handleListReminders()
                 "CREATE_GOAL" -> handleCreateGoal(arguments, today)
+                "LIST_GOALS" -> GoalManagementEngine(repository).listGoals(JSONObject(arguments))
+                "UPDATE_GOAL" -> GoalManagementEngine(repository).updateGoal(JSONObject(arguments), arguments["title"]?.toString().orEmpty())
+                "UPDATE_GOAL_PROGRESS" -> GoalManagementEngine(repository).updateGoalProgress(JSONObject(arguments), arguments["title"]?.toString().orEmpty())
                 "SPLIT_GOAL" -> handleSplitGoal(arguments, today)
                 "CREATE_TASK", "CREATE_ACTIVITY" -> handleCreateTask(arguments, today)
                 "COMPLETE_TASK" -> handleCompleteTask(arguments)
@@ -148,7 +154,8 @@ class ToolRouter(
             executed = true,
             actionTag = "CREATE_REMINDER",
             summaryText = "یادآور «$title» برای $dateLabel ساعت $timeLabel در Room ذخیره و در AlarmManager زمان‌بندی شد.",
-            createdEntityId = reminderId
+            createdEntityId = reminderId,
+            actionModule = AssistantModule.REMINDERS.key
         )
     }
 
@@ -288,24 +295,37 @@ class ToolRouter(
     }
 
     private suspend fun handleCreateGoal(arguments: Map<String, Any?>, today: Long): ToolExecutionResult {
-        val title = arguments["title"]?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: "هدف جدید"
+        val rawTitle = arguments["title"]?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: "هدف جدید"
+        val parsedAmount = PersianNumberAndDateParser.parseNumericTarget(
+            arguments["targetAmount"]?.toString() ?: rawTitle
+        )
+        val targetAmount = arguments["targetAmount"]?.toString()?.toDoubleOrNull()?.takeIf { it > 0.0 }
+            ?: parsedAmount?.amount
+        val amountUnit = arguments["amountUnit"]?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            ?: parsedAmount?.unit
+            ?: ""
         val days = arguments["days"]?.toString()?.toIntOrNull()?.coerceAtLeast(1)
             ?: arguments["daysFromNow"]?.toString()?.toIntOrNull()?.coerceAtLeast(1)
             ?: 30
         val goalId = repository.saveGoal(
             GoalEntity(
-                title = title,
+                title = rawTitle,
                 startEpochDay = today,
                 endEpochDay = today + days,
                 status = "ACTIVE",
-                priority = arguments["priority"]?.toString()?.toIntOrNull()?.coerceIn(1, 3) ?: 2
+                priority = arguments["priority"]?.toString()?.toIntOrNull()?.coerceIn(1, 3) ?: 2,
+                targetAmount = targetAmount,
+                amountUnit = amountUnit
             )
         )
+        val verified = repository.getGoalById(goalId)
         return ToolExecutionResult(
             executed = true,
             actionTag = "CREATE_GOAL",
-            summaryText = "هدف «$title» با موفقیت در پایگاه‌داده محلی Room ذخیره شد.",
-            createdEntityId = goalId
+            summaryText = "هدف «$rawTitle» با موفقیت در پایگاه‌داده محلی Room ذخیره شد.",
+            createdEntityId = goalId,
+            actionModule = AssistantModule.GOALS.key,
+            actionDataJson = verified?.let { ActionCardPayloadCodec.encodeGoalCard(it) }
         )
     }
 

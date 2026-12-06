@@ -41,4 +41,36 @@ object PersianTextUtils {
         val m = (totalMinutes % 60).coerceIn(0, 59)
         return formatTime(h, m, usePersianDigits)
     }
+
+    fun formatAmount(amount: Double, unit: String = "", usePersianDigits: Boolean = true): String {
+        val rounded = amount.toLong()
+        val isWhole = kotlin.math.abs(amount - rounded.toDouble()) < 0.001
+        val rawNumber = if (isWhole) {
+            java.text.NumberFormat.getNumberInstance(java.util.Locale.US).format(rounded)
+        } else {
+            String.format(java.util.Locale.US, "%,.1f", amount).trimEnd('0').trimEnd('.')
+        }
+        val digits = toPersianDigits(rawNumber, usePersianDigits)
+        val cleanUnit = unit.trim()
+        return if (cleanUnit.isNotEmpty()) "$digits $cleanUnit" else digits
+    }
+
+    fun formatCompactAmount(amount: Double, unit: String = "", usePersianDigits: Boolean = true): String {
+        val abs = kotlin.math.abs(amount)
+        val suffix = unit.trim().let { if (it.isNotEmpty()) " $it" else "" }
+        val formatted = when {
+            abs >= 1_000_000_000.0 -> {
+                val v = amount / 1_000_000_000.0
+                val str = if (kotlin.math.abs(v - v.toLong()) < 0.01) "${v.toLong()}" else String.format(java.util.Locale.US, "%.1f", v)
+                "$str میلیارد$suffix"
+            }
+            abs >= 1_000_000.0 -> {
+                val v = amount / 1_000_000.0
+                val str = if (kotlin.math.abs(v - v.toLong()) < 0.01) "${v.toLong()}" else String.format(java.util.Locale.US, "%.1f", v)
+                "$str میلیون$suffix"
+            }
+            else -> return formatAmount(amount, unit, usePersianDigits)
+        }
+        return toPersianDigits(formatted, usePersianDigits)
+    }
 }

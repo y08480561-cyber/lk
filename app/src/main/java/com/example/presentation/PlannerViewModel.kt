@@ -182,7 +182,8 @@ class PlannerViewModel(
         repository.dailyReviews,
         repository.weeklyReviews,
         _memorySearchResults,
-        streamingTextFlow
+        streamingTextFlow,
+        modelDownloadState
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val sessions = values[0] as List<com.example.data.local.entity.ConversationSessionEntity>
@@ -203,6 +204,7 @@ class PlannerViewModel(
         val weeklyReviews = values[15] as List<WeeklyReviewEntity>
         val searchHits = values[16] as List<MemorySearchHit>
         val streamText = values[17] as String?
+        val downloadSnap = values[18] as ModelDownloadSnapshot
 
         val effectiveAvailable = if (conversationManager != null) availSnap.isAvailable else netAvailable
         val effectiveStatus = when {
@@ -238,7 +240,12 @@ class PlannerViewModel(
             todayMorningReview = dailyReviews.firstOrNull { it.epochDay == today && it.reviewPhase == "MORNING" },
             todayEveningReview = dailyReviews.firstOrNull { it.epochDay == today && it.reviewPhase == "EVENING" },
             latestWeeklyReview = weeklyReviews.firstOrNull(),
-            memorySearchResults = searchHits
+            memorySearchResults = searchHits,
+            modelSetupStatus = downloadSnap.status,
+            modelDownloadProgress = downloadSnap.progressPercent,
+            modelDownloadedBytes = downloadSnap.downloadedBytes,
+            modelTotalBytes = downloadSnap.totalBytes,
+            activeBackendLabel = downloadSnap.activeBackendLabel
         )
     }.stateIn(
         scope = viewModelScope,
@@ -433,6 +440,9 @@ class PlannerViewModel(
         reminderEnabled: Boolean,
         reminderHour: Int,
         reminderMinute: Int,
+        targetAmount: Double? = null,
+        currentAmount: Double = 0.0,
+        amountUnit: String = "",
         onSaved: () -> Unit
     ) {
         val trimmed = title.trim()
@@ -447,6 +457,14 @@ class PlannerViewModel(
         viewModelScope.launch {
             try {
                 val existing = goalId?.let { repository.getGoalById(it) }
+                val effectiveTarget = targetAmount ?: existing?.targetAmount
+                val effectiveCurrent = if (targetAmount != null || currentAmount > 0.0) currentAmount else (existing?.currentAmount ?: 0.0)
+                val effectiveUnit = amountUnit.ifBlank { existing?.amountUnit ?: "" }
+                val effectiveProgress = if (effectiveTarget != null && effectiveTarget > 0.0) {
+                    ((effectiveCurrent / effectiveTarget) * 100.0).toInt().coerceIn(0, 100)
+                } else {
+                    progress.coerceIn(0, 100)
+                }
                 val entity = GoalEntity(
                     id = goalId ?: 0L,
                     title = trimmed,
@@ -454,14 +472,17 @@ class PlannerViewModel(
                     categoryId = categoryId,
                     startEpochDay = startEpochDay,
                     endEpochDay = endEpochDay,
-                    status = if (progress >= 100) "COMPLETED" else status,
-                    progress = progress.coerceIn(0, 100),
+                    status = if (effectiveProgress >= 100) "COMPLETED" else status,
+                    progress = effectiveProgress,
                     priority = priority,
                     reminderEnabled = reminderEnabled,
                     reminderHour = reminderHour,
                     reminderMinute = reminderMinute,
                     createdAt = existing?.createdAt ?: System.currentTimeMillis(),
-                    completedAt = if (progress >= 100 || status == "COMPLETED") System.currentTimeMillis() else null
+                    completedAt = if (effectiveProgress >= 100 || status == "COMPLETED") System.currentTimeMillis() else null,
+                    targetAmount = effectiveTarget,
+                    currentAmount = effectiveCurrent,
+                    amountUnit = effectiveUnit
                 )
                 val savedId = repository.saveGoal(entity)
                 val tag = "goal_$savedId"
@@ -1279,7 +1300,7 @@ class PlannerViewModel(
             refreshAiAvailability()
             when (snapshot.status) {
                 OfflineAiSetupStatus.READY ->
-                    _feedback.emit(ActionFeedback.Success("مدل آفلاین Gemma 3 1B IT نصب و آماده اجرا شد."))
+                    _feedback.emit(ActionFeedback.Success("مدل آفلاین Gemma 4 E2B-it نصب و آماده اجرا شد."))
                 OfflineAiSetupStatus.FAILED ->
                     _feedback.emit(ActionFeedback.Error(snapshot.statusMessage))
                 else -> Unit

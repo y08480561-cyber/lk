@@ -12,14 +12,18 @@ import com.example.domain.assistant.ContextManager
 import com.example.domain.assistant.ConversationEngine
 import com.example.domain.assistant.ConversationMemory
 import com.example.domain.assistant.DailyReviewEngine
+import com.example.domain.assistant.DeviceMemorySnapshot
 import com.example.domain.assistant.ErrorHandler
 import com.example.domain.assistant.GoalManagementEngine
 import com.example.domain.assistant.HabitEngine
 import com.example.domain.assistant.IntentDetectionEngine
 import com.example.domain.assistant.LocalLLMEngine
 import com.example.domain.assistant.LocalLiteRtAiProvider
+import com.example.domain.assistant.LocalOutputQualityGuard
 import com.example.domain.assistant.MemoryManager
 import com.example.domain.assistant.ModelStatus
+import com.example.domain.assistant.action.Tak1ActionEngine
+import com.example.domain.assistant.action.Tak1LiteRtToolBridge
 import com.example.domain.assistant.PlanningEngine
 import com.example.domain.assistant.PromptManager
 import com.example.domain.assistant.RecommendationEngine
@@ -79,7 +83,8 @@ class LiteRTLocalEngineTest {
 
     @Test
     fun localEngine_handlesMissingModelGracefully_withoutFakeReplies() = runTest {
-        assertEquals("model.litertlm", LocalLLMEngine.MODEL_FILE_NAME)
+        assertEquals("gemma-4-E2B-it.litertlm", LocalLLMEngine.MODEL_FILE_NAME)
+        assertEquals("gemma-4-E2B-it.litertlm", LocalLLMEngine.MODEL_ASSET_NAME)
         val result = localEngine.initializeModel()
         assertEquals(ModelStatus.NOT_INSTALLED, result.status)
         assertTrue(result.message.contains("فایل مدل") || result.message.contains("دانلود نشده"))
@@ -239,5 +244,125 @@ class LiteRTLocalEngineTest {
         val deleteConfirm = engine.processMessage("بله", sessionId = sessionId)
         assertEquals("REMINDER_DELETED", deleteConfirm.actionTag)
         assertEquals(0, repository.getAllRemindersOnce().size)
+    }
+
+    @Test
+    fun localEngine_rejectsLoadWhenAvailableRamLow_andUnloadsOnMemoryPressure() = runTest {
+        val lowRamEngine = LocalLLMEngine(
+            context = context,
+            minValidSizeBytes = 256L,
+            memoryInfoProvider = {
+                DeviceMemorySnapshot(
+                    availableRamBytes = 400L * 1024L * 1024L,
+                    totalRamBytes = 8L * 1024L * 1024L * 1024L,
+                    isLowMemory = true
+                )
+            }
+        )
+        try {
+            lowRamEngine.modelFile.writeBytes(ByteArray(512) { 0x1A })
+            val initResult = lowRamEngine.initializeModel()
+            assertEquals(ModelStatus.ERROR, initResult.status)
+            assertTrue(initResult.message.contains("رم") || initResult.message.contains("RAM"))
+
+            lowRamEngine.unloadForMemoryPressure("آزادسازی حافظه آزمایشی")
+            assertEquals(ModelStatus.NOT_INSTALLED, lowRamEngine.status)
+            assertFalse(lowRamEngine.isReady())
+        } finally {
+            lowRamEngine.close()
+        }
+    }
+
+    @Test
+    fun localOutputQualityGuard_stripsGemma4ThoughtTagsAndChannels() {
+        val cleaned1 = LocalOutputQualityGuard.sanitizeModelOutput(
+            "<|thought|>checking persian phrasing<|thought|>سلام! چطور می‌تونم کمکت کنم؟"
+        )
+        assertEquals("سلام! چطور می‌تونم کمکت کنم؟", cleaned1)
+
+        val cleaned2 = LocalOutputQualityGuard.sanitizeModelOutput(
+            "<thought>step 1: plan</thought>\nپاسخ نهایی به فارسی"
+        )
+        assertEquals("پاسخ نهایی به فارسی", cleaned2)
+
+        val cleaned3 = LocalOutputQualityGuard.sanitizeModelOutput(
+            "<|channel>thought\ninternal reasoning\n<channel|>سلام دنیا"
+        )
+        assertEquals("سلام دنیا", cleaned3)
+    }
+
+    @Test
+    fun tak1LiteRtToolBridge_validatesToolCallsAndEnforcesRoomAndConfirmations() = runTest {
+        assertTrue(Tak1LiteRtToolBridge.buildLiteRtToolProviders().size >= 7)
+        assertNull(Tak1LiteRtToolBridge.resolveActionAndParams("drop_database_table", emptyMap()))
+
+        val actionEngine = Tak1ActionEngine(
+            repository = repository,
+            goalEngine = GoalManagementEngine(repository),
+            taskEngine = TaskManagementEngine(repository, reminderScheduler),
+            habitEngine = HabitEngine(repository),
+            planningEngine = PlanningEngine(repository),
+            dailyReviewEngine = DailyReviewEngine(repository),
+            weeklyReviewEngine = WeeklyReviewEngine(repository),
+            recommendationEngine = RecommendationEngine(repository),
+            memoryManager = MemoryManager(repository),
+            toolRouter = toolRouter,
+            appContext = context
+        )
+        val memMgr = MemoryManager(repository)
+        val sessionId = memMgr.getOrCreateDefaultSession()
+        val ctx = ContextManager(
+            repository,
+            memMgr,
+            ConversationMemory(RoomConversationHistoryRepository(db))
+        ).buildContext("سلام", null, sessionId)
+
+        // 1. Valid goal creation through bridge -> Tak1ActionEngine -> Room
+        val goalCall = Tak1LiteRtToolBridge.resolveActionAndParams(
+            "create_goal",
+            mapOf("title" to "پس‌انداز ۱۰ میلیون", "daysFromNow" to 90)
+        )
+        assertNotNull(goalCall)
+        val goalRes = actionEngine.dispatch(
+            rawAction = goalCall!!.first,
+            params = goalCall.second,
+            userMessage = "هدف پس‌انداز ۱۰ میلیون تا ۹۰ روز دیگه بساز",
+            context = ctx,
+            idempotencyKey = "bridge_goal_1"
+        )
+        assertNotNull(goalRes)
+        assertTrue(goalRes!!.executed)
+        assertEquals(1, repository.getGoalsOnce().size)
+        assertEquals("پس‌انداز ۱۰ میلیون", repository.getGoalsOnce().first().title)
+
+        // 2. Destructive action through bridge MUST trigger confirmation gate without premature deletion
+        val taskCall = Tak1LiteRtToolBridge.resolveActionAndParams(
+            "create_task",
+            mapOf("title" to "تمرین روزانه", "daysFromNow" to 0)
+        )!!
+        val taskRes = actionEngine.dispatch(
+            rawAction = taskCall.first,
+            params = taskCall.second,
+            userMessage = "برای امروز کار تمرین روزانه ثبت کن",
+            context = ctx,
+            idempotencyKey = "bridge_task_1"
+        )!!
+        assertTrue(taskRes.executed)
+        assertEquals(1, repository.getAllActivitiesOnce().size)
+
+        val deleteCall = Tak1LiteRtToolBridge.resolveActionAndParams(
+            "execute_planner_action",
+            mapOf("action" to "DELETE_TASK", "title" to "تمرین روزانه")
+        )!!
+        val deleteRes = actionEngine.dispatch(
+            rawAction = deleteCall.first,
+            params = deleteCall.second,
+            userMessage = "تمرین روزانه رو حذف کن",
+            context = ctx,
+            idempotencyKey = "bridge_delete_1"
+        )!!
+        assertFalse(deleteRes.executed)
+        assertEquals("DELETE_TASK", deleteRes.pendingConfirmationType)
+        assertEquals(1, repository.getAllActivitiesOnce().size)
     }
 }

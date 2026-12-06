@@ -12,12 +12,13 @@ data class LiteRtPromptRequest(
     val historyTurns: List<LiteRtTurn>,
     val currentUserMessage: String,
     val sessionType: String,
-    val estimatedTotalChars: Int
+    val estimatedTotalChars: Int,
+    val enableNativeTools: Boolean = false
 )
 
 /**
  * Dedicated PromptManager responsible for assembling structured, role-anchored,
- * memory-aware prompts for both local LiteRT-LM (Gemma 3 1B IT) and HTTP providers.
+ * memory-aware prompts for both local LiteRT-LM (Gemma 4 E2B-it) and HTTP providers.
  */
 class PromptManager {
 
@@ -28,15 +29,16 @@ class PromptManager {
     }
 
     /**
-     * Builds a lean, role-separated conversation payload specifically tuned for small on-device
-     * models like Gemma 3 1B IT running on LiteRT-LM (uses native systemInstruction + Message roles
+     * Builds a lean, role-separated conversation payload tuned for Gemma 4 E2B-it
+     * running on LiteRT-LM (uses native systemInstruction + Message roles + optional native tools
      * without manual control tags, empty DB noise, or duplicate history injection).
      */
     fun buildLiteRtRequest(
         prompt: AssistantPromptInput,
         displayName: String?,
         maxHistoryTurns: Int = DEFAULT_MAX_HISTORY_TURNS,
-        maxHistoryChars: Int = DEFAULT_MAX_HISTORY_CHARS
+        maxHistoryChars: Int = DEFAULT_MAX_HISTORY_CHARS,
+        enableNativeTools: Boolean = false
     ): LiteRtPromptRequest {
         val context = prompt.context
         val effectiveUserName = context.conversationFacts["user_name"] ?: displayName
@@ -158,7 +160,8 @@ class PromptManager {
             historyTurns = historyTurns,
             currentUserMessage = currentUserMessage,
             sessionType = sessionType,
-            estimatedTotalChars = estimatedTotalChars
+            estimatedTotalChars = estimatedTotalChars,
+            enableNativeTools = enableNativeTools && prompt.toolResult == null
         )
     }
 

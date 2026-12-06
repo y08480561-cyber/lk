@@ -43,6 +43,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Check
@@ -57,24 +58,22 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.EventNote
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
-import androidx.compose.material.icons.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -127,18 +126,20 @@ import com.example.data.local.entity.UserMemoryEntity
 import com.example.data.local.entity.WeeklyReviewEntity
 import com.example.data.preferences.AssistantPersonality
 import com.example.domain.assistant.MemorySearchHit
+import com.example.domain.assistant.OfflineAiSetupStatus
 import com.example.domain.assistant.ReviewEnergyLevel
 import com.example.domain.assistant.ReviewObstacle
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.DarkDivider
 import com.example.ui.theme.DarkSurface
-import com.example.ui.theme.LocalAccentTheme
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WarningOrange
+import com.example.utilities.PersianTextUtils
 import kotlinx.coroutines.delay
+import java.util.Calendar
 
 private data class StarterPromptItem(
     val text: String,
@@ -146,19 +147,26 @@ private data class StarterPromptItem(
 )
 
 private val starterSuggestions = listOf(
+    StarterPromptItem("می‌خوام تا سه ماه دیگه ۱۰ میلیون تومان پس‌انداز کنم. این رو به عنوان هدف ذخیره کن.", Icons.Outlined.Flag),
+    StarterPromptItem("هدفهام رو نشون بده.", Icons.Outlined.CheckBox),
     StarterPromptItem("برای امروز یه برنامه سبک بچین", Icons.Outlined.WbSunny),
-    StarterPromptItem("کمکم کن یه عادت جدید بسازم", Icons.Filled.Repeat),
-    StarterPromptItem("یه کار جدید به برنامه‌م اضافه کن", Icons.Outlined.CheckBox),
-    StarterPromptItem("یه گزارش از عملکرد این هفته‌ام بده", Icons.Outlined.TrendingUp),
-    StarterPromptItem("برای این هفته یه برنامه قابل انجام بچین", Icons.Outlined.CalendarMonth)
+    StarterPromptItem("آمار عملکردم چطوره؟", Icons.AutoMirrored.Outlined.TrendingUp),
+    StarterPromptItem("یه گزارش از عملکرد این هفته‌ام بده", Icons.Outlined.CalendarMonth)
 )
 
-private val SheetBg = Color(0xFF131116)
-private val SuggestionBg = Color(0xFF221726)
-private val SuggestionBorder = Color(0xFF39233D)
-private val UserBubbleBg = Color(0xFF232028)
-private val ComposerBg = Color(0xFF232028)
-private val ComposerBorder = Color(0xFF322D3A)
+// TAK1 Dark Navy / Black + Blue & Gold Design System
+private val Tak1Bg = Color(0xFF070B14)
+private val Tak1HeaderBg = Color(0xFF0C1222)
+private val Tak1SuggestionBg = Color(0xFF10192D)
+private val Tak1SuggestionBorder = Color(0xFF22335A)
+private val Tak1UserBubbleBg = Color(0xFF15223C)
+private val Tak1UserBubbleBorder = Color(0xFF283E6B)
+private val Tak1ComposerBg = Color(0xFF0F172A)
+private val Tak1ComposerBorder = Color(0xFF273961)
+private val Tak1Blue = Color(0xFF3B82F6)
+private val Tak1LightBlue = Color(0xFF60A5FA)
+private val Tak1Gold = Color(0xFFF5B942)
+private val Tak1GoldDeep = Color(0xFFD97706)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -206,9 +214,15 @@ fun AssistantScreen(
     onOpenOfflineAiSetup: (() -> Unit)? = null,
     isSheetMode: Boolean = false,
     isExpanded: Boolean = true,
-    onToggleExpand: (() -> Unit)? = null
+    onToggleExpand: (() -> Unit)? = null,
+    onOpenGoalDetail: (Long) -> Unit = {},
+    onNavigateToModule: (String) -> Unit = {},
+    modelSetupStatus: OfflineAiSetupStatus = OfflineAiSetupStatus.NOT_DOWNLOADED,
+    modelDownloadProgress: Int = 0,
+    modelDownloadedBytes: Long = 0L,
+    modelTotalBytes: Long = 0L,
+    activeBackendLabel: String = ""
 ) {
-    val accent = LocalAccentTheme.current
     val context = LocalContext.current
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
@@ -217,9 +231,6 @@ fun AssistantScreen(
     var copiedMessageId by remember { mutableStateOf<Long?>(null) }
     var showAttachPicker by remember { mutableStateOf(false) }
     var showSessionsSheet by remember { mutableStateOf(false) }
-    var showMemorySheet by remember { mutableStateOf(false) }
-    var showPersonalitySheet by remember { mutableStateOf(false) }
-    var showReviewSheet by remember { mutableStateOf(false) }
     val messageFeedback = remember { mutableStateMapOf<Long, Int>() }
     val listState = rememberLazyListState()
 
@@ -265,76 +276,137 @@ fun AssistantScreen(
         RoundedCornerShape(0.dp)
     }
 
+    val sendGradient = remember {
+        Brush.linearGradient(colors = listOf(Tak1Blue, Tak1Gold))
+    }
+
     Surface(
         shape = topShape,
-        color = SheetBg,
+        color = Tak1Bg,
         modifier = Modifier.fillMaxSize()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(SheetBg)
+                .background(Tak1Bg)
                 .navigationBarsPadding()
                 .imePadding()
         ) {
             AssistantHeaderBar(
                 isExpanded = !isSheetMode || isExpanded,
                 showNewChatButton = messages.isNotEmpty(),
-                selectedPersonality = selectedPersonality,
-                accentColor = accent.primary,
+                isThinking = isThinking,
+                isServiceAvailable = isServiceAvailable,
+                modelSetupStatus = modelSetupStatus,
+                modelDownloadProgress = modelDownloadProgress,
+                activeBackendLabel = activeBackendLabel,
                 onNewChat = onClearHistory,
-                onOpenPersonality = { showPersonalitySheet = true },
-                onOpenReview = { showReviewSheet = true },
                 onOpenSessions = { showSessionsSheet = true },
-                onOpenMemory = { showMemorySheet = true },
                 onToggleExpand = onToggleExpand,
                 onBack = onBack
             )
 
-            // Honest AI service unavailable banner: disables sending, preserves history, offers Retry
+            // Honest AI service unavailable / setup progress banner
             AnimatedVisibility(visible = !isServiceAvailable) {
+                val isDownloadingOrPreparing = modelSetupStatus == OfflineAiSetupStatus.DOWNLOADING ||
+                    modelSetupStatus == OfflineAiSetupStatus.CONNECTING ||
+                    modelSetupStatus == OfflineAiSetupStatus.VERIFYING ||
+                    modelSetupStatus == OfflineAiSetupStatus.PREPARING
+                val bannerAccent = when {
+                    modelSetupStatus == OfflineAiSetupStatus.FAILED -> DangerRed
+                    isDownloadingOrPreparing -> Tak1Gold
+                    else -> WarningOrange
+                }
                 Surface(
-                    color = WarningOrange.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, WarningOrange.copy(alpha = 0.45f)),
+                    color = bannerAccent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, bannerAccent.copy(alpha = 0.45f)),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
                         .testTag("assistant_unavailable_banner")
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.CloudOff,
-                            contentDescription = null,
-                            tint = WarningOrange,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = availabilityMessage
-                                ?: "مدل هوش مصنوعی آفلاین در حال حاضر آماده نیست؛ تاریخچه گفتگو محفوظ می‌ماند.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (onOpenOfflineAiSetup != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CloudOff,
+                                contentDescription = null,
+                                tint = bannerAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = when {
+                                    modelSetupStatus == OfflineAiSetupStatus.DOWNLOADING ->
+                                        "در حال دانلود مدل Gemma 4 E2B-it ($modelDownloadProgress٪)..."
+                                    modelSetupStatus == OfflineAiSetupStatus.CONNECTING ->
+                                        "در حال اتصال به مخزن رسمی مدل..."
+                                    modelSetupStatus == OfflineAiSetupStatus.VERIFYING ->
+                                        "در حال بررسی صحت فایل مدل..."
+                                    modelSetupStatus == OfflineAiSetupStatus.PREPARING ->
+                                        "در حال بارگذاری مدل در حافظه دستگاه..."
+                                    else -> availabilityMessage
+                                        ?: "مدل هوش مصنوعی آفلاین در حال حاضر آماده نیست؛ تاریخچه گفتگو محفوظ می‌ماند."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (onOpenOfflineAiSetup != null) {
+                                TextButton(
+                                    onClick = onOpenOfflineAiSetup,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("assistant_open_offline_setup_button")
+                                ) {
+                                    Text(
+                                        text = if (isDownloadingOrPreparing) "وضعیت دانلود" else "راه‌اندازی مدل",
+                                        color = Tak1Gold,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                             TextButton(
-                                onClick = onOpenOfflineAiSetup,
-                                modifier = Modifier.testTag("assistant_open_offline_setup_button")
+                                onClick = onRefreshAvailability,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("assistant_refresh_availability_button")
                             ) {
-                                Text("راه‌اندازی مدل", color = accent.primary, fontWeight = FontWeight.Bold)
+                                Text("تلاش مجدد", color = bannerAccent)
                             }
                         }
-                        TextButton(
-                            onClick = onRefreshAvailability,
-                            modifier = Modifier.testTag("assistant_refresh_availability_button")
-                        ) {
-                            Text("تلاش مجدد", color = WarningOrange)
+
+                        if (isDownloadingOrPreparing) {
+                            if (modelTotalBytes > 0L || modelDownloadProgress > 0) {
+                                LinearProgressIndicator(
+                                    progress = { (modelDownloadProgress / 100f).coerceIn(0f, 1f) },
+                                    color = Tak1Gold,
+                                    trackColor = Tak1SuggestionBg,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .testTag("assistant_model_download_progress")
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    color = Tak1Gold,
+                                    trackColor = Tak1SuggestionBg,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .testTag("assistant_model_download_progress")
+                                )
+                            }
                         }
                     }
                 }
@@ -385,7 +457,6 @@ fun AssistantScreen(
                 if (messages.isEmpty() && !isThinking) {
                     WelcomeStarterContent(
                         displayName = cleanDisplayName,
-                        accentTint = accent.primary,
                         enabled = isServiceAvailable && !isThinking,
                         onSelectPrompt = { prompt ->
                             onSendMessage(prompt)
@@ -410,7 +481,7 @@ fun AssistantScreen(
                                 ) {
                                     CircularProgressIndicator(
                                         strokeWidth = 2.dp,
-                                        color = accent.primary,
+                                        color = Tak1Gold,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
@@ -430,13 +501,13 @@ fun AssistantScreen(
                                     OutlinedButton(
                                         onClick = onLoadOlderMessages,
                                         shape = RoundedCornerShape(20.dp),
-                                        border = BorderStroke(1.dp, DarkDivider),
+                                        border = BorderStroke(1.dp, Tak1SuggestionBorder),
                                         modifier = Modifier.testTag("load_older_messages_button")
                                     ) {
                                         Text(
                                             text = "بارگذاری پیام‌های قبلی",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = accent.primary
+                                            color = Tak1LightBlue
                                         )
                                     }
                                 }
@@ -445,13 +516,16 @@ fun AssistantScreen(
 
                         items(messages, key = { it.id }) { msg ->
                             if (msg.isFromUser) {
-                                UserPromptCard(text = msg.text)
+                                UserPromptCard(
+                                    text = msg.text,
+                                    timestamp = msg.timestamp
+                                )
                             } else {
                                 AssistantReplyBlock(
                                     message = msg,
+                                    goals = goals,
                                     feedbackState = messageFeedback[msg.id] ?: 0,
                                     isCopied = copiedMessageId == msg.id,
-                                    accentColor = accent.primary,
                                     onConfirm = { onConfirmAction(msg.id, true) },
                                     onCancel = { onConfirmAction(msg.id, false) },
                                     onRetry = onRetryLastMessage,
@@ -465,7 +539,9 @@ fun AssistantScreen(
                                         clipboardManager.setText(AnnotatedString(msg.text))
                                         copiedMessageId = msg.id
                                         Toast.makeText(context, "متن پاسخ کپی شد", Toast.LENGTH_SHORT).show()
-                                    }
+                                    },
+                                    onOpenGoalDetail = onOpenGoalDetail,
+                                    onNavigateToModule = onNavigateToModule
                                 )
                             }
                         }
@@ -486,7 +562,7 @@ fun AssistantScreen(
                                         Spacer(modifier = Modifier.width(12.dp))
                                         CircularProgressIndicator(
                                             strokeWidth = 2.dp,
-                                            color = accent.primary,
+                                            color = Tak1Gold,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(10.dp))
@@ -512,7 +588,8 @@ fun AssistantScreen(
                                     if (!streamingText.isNullOrBlank()) {
                                         Surface(
                                             shape = RoundedCornerShape(14.dp),
-                                            color = DarkSurface,
+                                            color = Tak1SuggestionBg,
+                                            border = BorderStroke(1.dp, Tak1SuggestionBorder),
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .testTag("assistant_streaming_bubble")
@@ -538,8 +615,8 @@ fun AssistantScreen(
                 inputText = inputText,
                 isThinking = isThinking,
                 isServiceAvailable = isServiceAvailable,
-                buttonGradient = accent.gradient,
-                cursorColor = accent.primary,
+                buttonGradient = sendGradient,
+                cursorColor = Tak1Gold,
                 onTextChange = { inputText = it },
                 onSend = {
                     val trimmed = inputText.trim()
@@ -584,7 +661,7 @@ fun AssistantScreen(
                 goals = goals.filter { it.status == "ACTIVE" },
                 todayTasks = todayTasks,
                 habits = habits.filter { it.status == "ACTIVE" },
-                accentColor = accent.primary,
+                accentColor = Tak1Gold,
                 onSelectReference = { prefix ->
                     inputText = if (inputText.isBlank()) prefix else "$inputText $prefix"
                     showAttachPicker = false
@@ -604,7 +681,7 @@ fun AssistantScreen(
             ConversationSessionsSheetContent(
                 sessions = sessions,
                 activeSessionId = activeSessionId,
-                accentColor = accent.primary,
+                accentColor = Tak1Blue,
                 onStartNewSession = {
                     showSessionsSheet = false
                     onClearHistory()
@@ -618,230 +695,140 @@ fun AssistantScreen(
             )
         }
     }
-
-    if (showMemorySheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showMemorySheet = false },
-            sheetState = sheetState,
-            containerColor = DarkSurface,
-            contentColor = TextPrimary
-        ) {
-            MemoryManagementSheetContent(
-                memories = userMemories,
-                searchResults = memorySearchResults,
-                accentColor = accent.primary,
-                onSearchMemories = onSearchMemories,
-                onSaveMemory = onSaveMemory,
-                onUpdateMemory = onUpdateMemory,
-                onDeleteMemory = onDeleteMemory
-            )
-        }
-    }
-
-    if (showPersonalitySheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showPersonalitySheet = false },
-            sheetState = sheetState,
-            containerColor = DarkSurface,
-            contentColor = TextPrimary
-        ) {
-            AssistantPersonalitySheetContent(
-                selectedPersonality = selectedPersonality,
-                accentColor = accent.primary,
-                onSelectPersonality = { key ->
-                    onSelectPersonality(key)
-                    showPersonalitySheet = false
-                }
-            )
-        }
-    }
-
-    if (showReviewSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showReviewSheet = false },
-            sheetState = sheetState,
-            containerColor = DarkSurface,
-            contentColor = TextPrimary
-        ) {
-            DailyAndWeeklyReviewSheetContent(
-                todayTasks = todayTasks,
-                todayMorningReview = todayMorningReview,
-                todayEveningReview = todayEveningReview,
-                latestWeeklyReview = latestWeeklyReview,
-                accentColor = accent.primary,
-                onSubmitMorningReview = { mins, energy, obstacle, note ->
-                    showReviewSheet = false
-                    onSubmitMorningReview(mins, energy, obstacle, note)
-                },
-                onSubmitEveningReview = { energy, obstacle, note ->
-                    showReviewSheet = false
-                    onSubmitEveningReview(energy, obstacle, note)
-                },
-                onGenerateWeeklyReview = {
-                    showReviewSheet = false
-                    onGenerateWeeklyReview()
-                }
-            )
-        }
-    }
 }
 
 @Composable
 private fun AssistantHeaderBar(
     isExpanded: Boolean,
     showNewChatButton: Boolean,
-    selectedPersonality: AssistantPersonality,
-    accentColor: Color,
+    isThinking: Boolean,
+    isServiceAvailable: Boolean,
+    modelSetupStatus: OfflineAiSetupStatus,
+    modelDownloadProgress: Int,
+    activeBackendLabel: String,
     onNewChat: () -> Unit,
-    onOpenPersonality: () -> Unit,
-    onOpenReview: () -> Unit,
     onOpenSessions: () -> Unit,
-    onOpenMemory: () -> Unit,
     onToggleExpand: (() -> Unit)?,
     onBack: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (isExpanded) Modifier.statusBarsPadding() else Modifier)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Surface(
+        color = Tak1HeaderBg,
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Icon(
-            imageVector = Icons.Outlined.ChatBubbleOutline,
-            contentDescription = null,
-            tint = TextPrimary,
-            modifier = Modifier.size(21.dp)
-        )
-
-        if (isExpanded) {
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = "گفتگو",
-                style = MaterialTheme.typography.titleMedium,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = TextPrimary
-            )
-        }
-
-        AnimatedVisibility(
-            visible = showNewChatButton,
-            enter = fadeIn(),
-            exit = fadeOut()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (isExpanded) Modifier.statusBarsPadding() else Modifier)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Spacer(modifier = Modifier.width(8.dp))
-                IconButton(
-                    onClick = onNewChat,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("assistant_new_chat_button")
-                ) {
-                    Box(
+            if (isExpanded) {
+                Column {
+                    Text(
+                        text = "همراه تک۱",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    )
+                    val (statusText, statusColor) = when {
+                        !isServiceAvailable -> when (modelSetupStatus) {
+                            OfflineAiSetupStatus.DOWNLOADING,
+                            OfflineAiSetupStatus.CONNECTING -> "دانلود مدل ${modelDownloadProgress}٪" to Tak1Gold
+                            OfflineAiSetupStatus.VERIFYING,
+                            OfflineAiSetupStatus.PREPARING -> "در حال آماده‌سازی مدل..." to Tak1Gold
+                            OfflineAiSetupStatus.FAILED -> "خطای مدل آفلاین" to DangerRed
+                            else -> "مدل غیرفعال" to WarningOrange
+                        }
+                        isThinking -> "در حال پردازش آفلاین..." to Tak1Gold
+                        activeBackendLabel.isNotBlank() -> "آماده • Gemma 4 E2B ($activeBackendLabel)" to SuccessGreen
+                        else -> "آماده • آفلاین (Gemma 4 E2B)" to SuccessGreen
+                    }
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        color = statusColor,
+                        modifier = Modifier.testTag("assistant_status_label")
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showNewChatButton,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isExpanded) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    IconButton(
+                        onClick = onNewChat,
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF232028)),
-                        contentAlignment = Alignment.Center
+                            .size(48.dp)
+                            .testTag("assistant_new_chat_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Add,
-                            contentDescription = "گفتگوی جدید",
-                            tint = TextPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Tak1UserBubbleBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "گفتگوی جدید",
+                                tint = Tak1Gold,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.weight(1f))
 
-        IconButton(
-            onClick = onOpenReview,
-            modifier = Modifier
-                .size(48.dp)
-                .testTag("assistant_review_button")
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.EventNote,
-                contentDescription = "مرور صبح، شب و هفتگی",
-                tint = TextSecondary,
-                modifier = Modifier.size(21.dp)
-            )
-        }
-
-        IconButton(
-            onClick = onOpenPersonality,
-            modifier = Modifier
-                .size(48.dp)
-                .testTag("assistant_personality_button")
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.AutoAwesome,
-                contentDescription = "شخصیت دستیار (${selectedPersonality.persianLabel})",
-                tint = accentColor,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-
-        IconButton(
-            onClick = onOpenMemory,
-            modifier = Modifier
-                .size(48.dp)
-                .testTag("assistant_memory_button")
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Psychology,
-                contentDescription = "مدیریت حافظه هوشمند",
-                tint = TextSecondary,
-                modifier = Modifier.size(21.dp)
-            )
-        }
-
-        IconButton(
-            onClick = onOpenSessions,
-            modifier = Modifier
-                .size(48.dp)
-                .testTag("assistant_sessions_button")
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.History,
-                contentDescription = "تاریخچه گفتگوها",
-                tint = TextSecondary,
-                modifier = Modifier.size(21.dp)
-            )
-        }
-
-        if (onToggleExpand != null) {
             IconButton(
-                onClick = onToggleExpand,
-                modifier = Modifier.size(48.dp)
+                onClick = onOpenSessions,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("assistant_sessions_button")
             ) {
                 Icon(
-                    imageVector = if (isExpanded) Icons.Filled.CloseFullscreen else Icons.Filled.OpenInFull,
-                    contentDescription = if (isExpanded) "کوچک کردن صفحه" else "تمام صفحه",
+                    imageVector = Icons.Outlined.History,
+                    contentDescription = "تاریخچه گفتگوها",
                     tint = TextSecondary,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
-        }
 
-        IconButton(
-            onClick = onBack,
-            modifier = Modifier
-                .size(48.dp)
-                .testTag("subscreen_back_button")
-        ) {
-            Icon(
-                imageVector = if (isExpanded) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Close,
-                contentDescription = "بازگشت",
-                tint = if (isExpanded) accentColor else TextSecondary
-            )
+            if (onToggleExpand != null) {
+                IconButton(
+                    onClick = onToggleExpand,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Filled.CloseFullscreen else Icons.Filled.OpenInFull,
+                        contentDescription = if (isExpanded) "کوچک کردن صفحه" else "تمام صفحه",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("subscreen_back_button")
+            ) {
+                Icon(
+                    imageVector = if (isExpanded) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Close,
+                    contentDescription = "بازگشت",
+                    tint = if (isExpanded) Tak1Gold else TextSecondary
+                )
+            }
         }
     }
 }
@@ -849,7 +836,6 @@ private fun AssistantHeaderBar(
 @Composable
 private fun WelcomeStarterContent(
     displayName: String?,
-    accentTint: Color,
     enabled: Boolean,
     onSelectPrompt: (String) -> Unit
 ) {
@@ -861,14 +847,14 @@ private fun WelcomeStarterContent(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        GlowingSparkleOrb(size = 82.dp, showGlow = true)
+        GlowingSparkleOrb(size = 84.dp, showGlow = true)
 
-        Spacer(modifier = Modifier.height(26.dp))
+        Spacer(modifier = Modifier.height(22.dp))
 
         val greetingHeadline = if (displayName != null) {
-            "سلام $displayName! امروز چطور می‌تونم کمکت کنم؟"
+            "سلام $displayName! همراه تک۱ آماده کمک به توست"
         } else {
-            "سلام دوست عزیز! امروز چطور می‌تونم کمکت کنم؟"
+            "سلام! همراه تک۱ آماده برنامه‌ریزی و مدیریت اهداف توست"
         }
 
         Text(
@@ -880,17 +866,17 @@ private fun WelcomeStarterContent(
             textAlign = TextAlign.Center
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         Text(
-            text = "برای شروع، می‌تونی از این پیشنهادها کمک بگیری:",
+            text = "از ثبت هدف مالی و زمان‌بندی روزانه تا مدیریت روتین‌ها و آمار واقعی:",
             style = MaterialTheme.typography.bodySmall,
             fontSize = 13.sp,
             color = TextSecondary,
             textAlign = TextAlign.Center
         )
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -899,9 +885,9 @@ private fun WelcomeStarterContent(
             starterSuggestions.forEachIndexed { index, item ->
                 Surface(
                     onClick = { if (enabled) onSelectPrompt(item.text) },
-                    shape = RoundedCornerShape(22.dp),
-                    color = SuggestionBg,
-                    border = BorderStroke(1.dp, SuggestionBorder),
+                    shape = RoundedCornerShape(18.dp),
+                    color = Tak1SuggestionBg,
+                    border = BorderStroke(1.dp, Tak1SuggestionBorder),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("assistant_suggestion_$index")
@@ -909,13 +895,13 @@ private fun WelcomeStarterContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = item.icon,
                             contentDescription = null,
-                            tint = accentTint,
+                            tint = if (index == 0) Tak1Gold else Tak1LightBlue,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
@@ -930,7 +916,7 @@ private fun WelcomeStarterContent(
                         Icon(
                             imageVector = Icons.Filled.NorthWest,
                             contentDescription = null,
-                            tint = TextSecondary,
+                            tint = Tak1Gold.copy(alpha = 0.8f),
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -941,42 +927,68 @@ private fun WelcomeStarterContent(
 }
 
 @Composable
-private fun UserPromptCard(text: String) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = UserBubbleBg,
-        modifier = Modifier.fillMaxWidth()
+private fun UserPromptCard(text: String, timestamp: Long) {
+    val timeLabel = remember(timestamp) { formatTimestampLabel(timestamp) }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.Start
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyLarge.copy(
-                textDirection = detectTextDirection(text)
-            ),
-            fontSize = 15.sp,
-            lineHeight = 24.sp,
-            color = TextPrimary,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 16.dp)
-        )
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = Tak1UserBubbleBg,
+            border = BorderStroke(1.dp, Tak1UserBubbleBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        textDirection = detectTextDirection(text)
+                    ),
+                    fontSize = 15.sp,
+                    lineHeight = 24.sp,
+                    color = TextPrimary,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = timeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    color = Tak1LightBlue.copy(alpha = 0.75f),
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .testTag("message_timestamp")
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun AssistantReplyBlock(
     message: AssistantMessageEntity,
+    goals: List<GoalEntity>,
     feedbackState: Int,
     isCopied: Boolean,
-    accentColor: Color,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onThumbUp: () -> Unit,
     onThumbDown: () -> Unit,
-    onCopy: () -> Unit
+    onCopy: () -> Unit,
+    onOpenGoalDetail: (Long) -> Unit,
+    onNavigateToModule: (String) -> Unit
 ) {
     val formattedText = remember(message.text) {
         parseBoldMarkdown(message.text)
+    }
+    val timeLabel = remember(message.timestamp) {
+        formatTimestampLabel(message.timestamp)
     }
 
     Row(
@@ -986,6 +998,27 @@ private fun AssistantReplyBlock(
         GlowingSparkleOrb(size = 34.dp, showGlow = false)
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "همراه تک۱",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Tak1Gold,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = timeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    color = TextMuted
+                )
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
             Text(
                 text = formattedText,
                 style = MaterialTheme.typography.bodyLarge.copy(
@@ -993,8 +1026,7 @@ private fun AssistantReplyBlock(
                 ),
                 fontSize = 15.sp,
                 lineHeight = 26.sp,
-                color = if (message.isError) DangerRed else TextPrimary,
-                modifier = Modifier.padding(top = 4.dp)
+                color = if (message.isError) DangerRed else TextPrimary
             )
 
             if (message.actionTag != null) {
@@ -1018,16 +1050,32 @@ private fun AssistantReplyBlock(
                 }
             }
 
+            if (!message.isError &&
+                message.pendingActionStatus != "PENDING" &&
+                (message.actionModule != null || message.actionDataJson != null || message.actionEntityId != null)
+            ) {
+                Spacer(modifier = Modifier.height(10.dp))
+                AssistantSmartCard(
+                    message = message,
+                    goals = goals,
+                    onOpenGoalDetail = onOpenGoalDetail,
+                    onNavigateToModule = onNavigateToModule
+                )
+            }
+
             if (message.pendingActionStatus == "PENDING") {
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = onConfirm,
-                        colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Tak1Gold,
+                            contentColor = Color(0xFF0B101B)
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.testTag("assistant_confirm_button")
                     ) {
-                        Text("تأیید و اجرا")
+                        Text("تأیید و اجرا", fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
                         onClick = onCancel,
@@ -1057,9 +1105,9 @@ private fun AssistantReplyBlock(
             if (message.isError) {
                 Spacer(modifier = Modifier.height(6.dp))
                 TextButton(onClick = onRetry) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = accentColor, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = Tak1Gold, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("تلاش مجدد", color = accentColor)
+                    Text("تلاش مجدد", color = Tak1Gold)
                 }
             }
 
@@ -1074,7 +1122,7 @@ private fun AssistantReplyBlock(
                     Icon(
                         imageVector = if (feedbackState == 1) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
                         contentDescription = "پاسخ مفید بود",
-                        tint = if (feedbackState == 1) accentColor else TextSecondary,
+                        tint = if (feedbackState == 1) Tak1Gold else TextSecondary,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -1117,13 +1165,13 @@ private fun AssistantPillComposer(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(SheetBg)
+            .background(Tak1Bg)
             .padding(horizontal = 16.dp, vertical = 6.dp)
     ) {
         Surface(
             shape = RoundedCornerShape(28.dp),
-            color = ComposerBg,
-            border = BorderStroke(1.dp, ComposerBorder),
+            color = Tak1ComposerBg,
+            border = BorderStroke(1.dp, Tak1ComposerBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -1138,7 +1186,7 @@ private fun AssistantPillComposer(
                         .clip(CircleShape)
                         .background(
                             if (!canInteract) Brush.linearGradient(
-                                listOf(Color(0xFF3E3849), Color(0xFF3E3849))
+                                listOf(Color(0xFF28324B), Color(0xFF28324B))
                             ) else buttonGradient
                         )
                         .clickable(enabled = canInteract) {
@@ -1165,7 +1213,7 @@ private fun AssistantPillComposer(
                     Icon(
                         imageVector = Icons.Filled.AttachFile,
                         contentDescription = "پیوست موردی از برنامه",
-                        tint = if (canInteract) TextPrimary.copy(alpha = 0.85f) else TextMuted,
+                        tint = if (canInteract) Tak1LightBlue else TextMuted,
                         modifier = Modifier
                             .size(21.dp)
                             .rotate(45f)
@@ -1181,7 +1229,7 @@ private fun AssistantPillComposer(
                     if (inputText.isEmpty()) {
                         Text(
                             text = if (isServiceAvailable) {
-                                "درباره برنامه‌ات بنویس یا سؤال بپرس..."
+                                "درباره هدف، برنامه یا کارهایت بنویس..."
                             } else {
                                 "موتور هوش مصنوعی در دسترس نیست"
                             },
@@ -1216,7 +1264,7 @@ private fun AssistantPillComposer(
         Spacer(modifier = Modifier.height(6.dp))
 
         Text(
-            text = "ممکنه پاسخ‌ها دقیق نباشن؛ موارد مهم رو بررسی کن.",
+            text = "اجرای عملیات روی داده‌های واقعی برنامه با تأیید مستقیم پایگاه‌داده",
             style = MaterialTheme.typography.labelSmall,
             fontSize = 11.sp,
             color = TextMuted,
@@ -1237,12 +1285,12 @@ private fun GlowingSparkleOrb(size: Dp, showGlow: Boolean) {
                 if (showGlow) {
                     Modifier.drawBehind {
                         val center = Offset(this.size.width / 2f, this.size.height / 2f)
-                        val haloRadius = this.size.minDimension * 0.92f
+                        val haloRadius = this.size.minDimension * 0.95f
                         drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    Color(0x70D45CE2),
-                                    Color(0x387B7AF5),
+                                    Color(0x663B82F6),
+                                    Color(0x38F5B942),
                                     Color.Transparent
                                 ),
                                 center = center,
@@ -1260,9 +1308,10 @@ private fun GlowingSparkleOrb(size: Dp, showGlow: Boolean) {
             .background(
                 Brush.linearGradient(
                     colors = listOf(
-                        Color(0xFFD957DF),
-                        Color(0xFF936AF0),
-                        Color(0xFF5CA6F0)
+                        Tak1Blue,
+                        Color(0xFF1D4ED8),
+                        Tak1GoldDeep,
+                        Tak1Gold
                     )
                 )
             ),
@@ -1323,6 +1372,15 @@ private fun GlowingSparkleOrb(size: Dp, showGlow: Boolean) {
             )
         }
     }
+}
+
+private fun formatTimestampLabel(timestampMillis: Long): String {
+    val cal = Calendar.getInstance().apply { timeInMillis = timestampMillis }
+    return PersianTextUtils.formatTime(
+        hour = cal.get(Calendar.HOUR_OF_DAY),
+        minute = cal.get(Calendar.MINUTE),
+        usePersianDigits = true
+    )
 }
 
 private fun parseBoldMarkdown(raw: String): AnnotatedString {

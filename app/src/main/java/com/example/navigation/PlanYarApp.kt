@@ -51,6 +51,7 @@ import com.example.features.activities.ActivityFormScreen
 import com.example.features.assistant.AssistantScreen
 import com.example.features.assistant.OfflineAiSetupScreen
 import com.example.features.drawer.AboutAndGuideScreen
+import com.example.features.drawer.AppGuideScreen
 import com.example.features.drawer.CategoriesScreen
 import com.example.features.drawer.SettingsScreen
 import com.example.features.drawer.ThemeCustomizationScreen
@@ -196,10 +197,7 @@ fun PlanYarApp(
                             },
                             onOpenGuide = {
                                 scope.launch { drawerState.close() }
-                                viewModel.reopenOnboarding()
-                                navController.navigate(Routes.ONBOARDING) {
-                                    popUpTo(Routes.MAIN) { inclusive = true }
-                                }
+                                navController.navigate(Routes.GUIDE)
                             },
                             onOpenAbout = {
                                 scope.launch { drawerState.close() }
@@ -313,7 +311,7 @@ fun PlanYarApp(
                     existingGoal = existing,
                     categories = state.categories,
                     usePersianDigits = state.preferences.usePersianDigits,
-                    onSave = { id, title, desc, catId, startDay, endDay, status, progress, prio, remOn, remH, remM ->
+                    onSave = { id, title, desc, catId, startDay, endDay, status, progress, prio, remOn, remH, remM, targetAmt, currentAmt, unit ->
                         viewModel.saveGoal(
                             goalId = id,
                             title = title,
@@ -327,6 +325,9 @@ fun PlanYarApp(
                             reminderEnabled = remOn,
                             reminderHour = remH,
                             reminderMinute = remM,
+                            targetAmount = targetAmt,
+                            currentAmount = currentAmt,
+                            amountUnit = unit,
                             onSaved = { navController.popBackStack() }
                         )
                     },
@@ -496,8 +497,37 @@ fun PlanYarApp(
                     onSubmitEveningReview = { en, obs, note -> viewModel.submitEveningReview(en, obs, note) },
                     onGenerateWeeklyReview = { viewModel.generateWeeklyReview() },
                     streamingText = assistantState.streamingText,
+                    modelSetupStatus = assistantState.modelSetupStatus,
+                    modelDownloadProgress = assistantState.modelDownloadProgress,
+                    modelDownloadedBytes = assistantState.modelDownloadedBytes,
+                    modelTotalBytes = assistantState.modelTotalBytes,
+                    activeBackendLabel = assistantState.activeBackendLabel,
                     onCancelGeneration = { viewModel.cancelAssistantGeneration() },
                     onOpenOfflineAiSetup = { navController.navigate(Routes.OFFLINE_AI_SETUP) },
+                    onOpenGoalDetail = { gId ->
+                        navController.navigate(Routes.goalDetail(gId))
+                    },
+                    onNavigateToModule = { moduleKey ->
+                        when (moduleKey.uppercase()) {
+                            "GOALS" -> {
+                                currentTab = MainTab.GOALS
+                                navController.popBackStack()
+                            }
+                            "TASKS", "PLANNING" -> {
+                                currentTab = MainTab.TODAY
+                                navController.popBackStack()
+                            }
+                            "HABITS" -> {
+                                currentTab = MainTab.HABITS
+                                navController.popBackStack()
+                            }
+                            "ROUTINES" -> navController.navigate(Routes.ROUTINES)
+                            "STATS" -> navController.navigate(Routes.STATISTICS)
+                            "CATEGORIES" -> navController.navigate(Routes.CATEGORIES)
+                            "PROFILE_SETTINGS" -> navController.navigate(Routes.SETTINGS)
+                            else -> navController.popBackStack()
+                        }
+                    },
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -579,6 +609,12 @@ fun PlanYarApp(
                         }
                     },
                     onClearAllData = { viewModel.clearAllLocalData() },
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(Routes.GUIDE) {
+                AppGuideScreen(
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -695,11 +731,34 @@ fun PlanYarApp(
                         onSubmitEveningReview = { en, obs, note -> viewModel.submitEveningReview(en, obs, note) },
                         onGenerateWeeklyReview = { viewModel.generateWeeklyReview() },
                         streamingText = assistantState.streamingText,
+                        modelSetupStatus = assistantState.modelSetupStatus,
+                        modelDownloadProgress = assistantState.modelDownloadProgress,
+                        modelDownloadedBytes = assistantState.modelDownloadedBytes,
+                        modelTotalBytes = assistantState.modelTotalBytes,
+                        activeBackendLabel = assistantState.activeBackendLabel,
                         onCancelGeneration = { viewModel.cancelAssistantGeneration() },
                         onOpenOfflineAiSetup = {
                             isAssistantExpanded = false
                             showAssistantSheet = false
                             navController.navigate(Routes.OFFLINE_AI_SETUP)
+                        },
+                        onOpenGoalDetail = { gId ->
+                            isAssistantExpanded = false
+                            showAssistantSheet = false
+                            navController.navigate(Routes.goalDetail(gId))
+                        },
+                        onNavigateToModule = { moduleKey ->
+                            isAssistantExpanded = false
+                            showAssistantSheet = false
+                            when (moduleKey.uppercase()) {
+                                "GOALS" -> currentTab = MainTab.GOALS
+                                "TASKS", "PLANNING" -> currentTab = MainTab.TODAY
+                                "HABITS" -> currentTab = MainTab.HABITS
+                                "ROUTINES" -> navController.navigate(Routes.ROUTINES)
+                                "STATS" -> navController.navigate(Routes.STATISTICS)
+                                "CATEGORIES" -> navController.navigate(Routes.CATEGORIES)
+                                "PROFILE_SETTINGS" -> navController.navigate(Routes.SETTINGS)
+                            }
                         },
                         onBack = {
                             if (isAssistantExpanded) {
